@@ -152,7 +152,7 @@ function driverAccount({root,tr,esc,navigate,render,getPage,getPayments,getCharg
         '您的充电已结束，共充 '+n.energyKwh+' 度，'+source+'扣费 R'+amount+'。');
     }
     switch(n.kind){
-      case 'STARTED':return tr('[AFE Charge] The station opened your session. Check the meter in the app.','【AFE Charge】桩端已建立本次会话，可在 App 查看电表读数。');
+      case 'STARTED':return tr('The charger has started. Meter readings will appear as they arrive.','桩端已启动，电表读数将在上报后显示。');
       case 'TEST_CREDIT_SETTLED':return tr('Internal charging test completed. Test credit used: ','内部试充结束，本次使用运营额度 ')+money(n.fundedCents)+(n.operatorReviewCents?' · '+tr('AFE to reconcile','AFE 待核对差额')+' '+money(n.operatorReviewCents):'');
       case 'CARD_PAID':return tr('[AFE Charge] Charging ended. Your card ending '+n.last4+' was charged R '+amount+'.','【AFE Charge】充电结束，已从您尾号 '+n.last4+' 的银行卡扣款 R '+amount+'。');
       case 'WALLET_SETTLED':return n.shortfallCents?tr('[AFE Charge] Charging ended. Wallet payment applied. Outstanding: '+money(n.shortfallCents)+'.','【AFE Charge】充电结束，钱包已抵扣，剩余待补 '+money(n.shortfallCents)+'。'):
@@ -175,9 +175,15 @@ function driverAccount({root,tr,esc,navigate,render,getPage,getPayments,getCharg
       const key='afe.notifications.'+AFE_BASE_URL+'.'+uid;
       let seen;try{seen=JSON.parse(localStorage.getItem(key));}catch{}
       const fresh=Array.isArray(seen)?items.filter(x=>!seen.includes(x.id)).reverse():[];
-      if(fresh.length)toastText(fresh.map(notificationText).join('\n'));
+      const payments=getPayments(),activeId=payments.ongoingOrder()?.id;
+      const visible=fresh.filter(n=>!(n.kind==='STARTED' && n.orderId===activeId && getPage()==='station' && payments.hasDispatch()));
+      if(visible.length)toastText(visible.map(n=>(activeId && n.orderId && n.orderId!==activeId?tr('Earlier order · ','此前订单 · '):'')+notificationText(n)).join('\n'));
       localStorage.setItem(key,JSON.stringify(items.map(x=>x.id)));
       notifications=items;notificationOwner=uid;notificationError=false;
+      if(activeId && fresh.some(n=>n.orderId===activeId)){
+        void payments.checkStatus();
+        if(getPage()==='home')void loadOrders();
+      }
     }catch{notificationError=true;}finally{notifying=false;if(getPage()==='notifications')render();}
   }
   setInterval(loadNotifications,12000);
@@ -610,6 +616,6 @@ function driverAccount({root,tr,esc,navigate,render,getPage,getPayments,getCharg
     if(next==='login' && profile)next='profile';
     return target(next);
   }
-  return {screen,target,enter,start,submit,act,cardBinding,takeCheckoutReturn,reconcileReturn,loadOrders,ongoingOrder,toastText,dashboardCurrent:dashboard.current,savedCards:()=>profile?.cards || [],vehicles:()=>profile?.vehicles || [],owner:()=>profile?.user.uid || '',chargeControls,wallet:()=>wallet,loadWallet,active:()=>!!profile,hasVehicles:()=>!!profile?.vehicles?.length,
+  return {screen,target,enter,start,submit,act,cardBinding,takeCheckoutReturn,reconcileReturn,loadOrders,ongoingOrder,toastText,dashboardCurrent:dashboard.current,syncOrderMeter:dashboard.syncOrderMeter,savedCards:()=>profile?.cards || [],vehicles:()=>profile?.vehicles || [],owner:()=>profile?.user.uid || '',chargeControls,wallet:()=>wallet,loadWallet,active:()=>!!profile,hasVehicles:()=>!!profile?.vehicles?.length,
     handles:page=>page==='account-loading'||protectedPages.has(page)||publicPages.has(page)};
 }

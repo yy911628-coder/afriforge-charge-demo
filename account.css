@@ -31,6 +31,10 @@
 .orders-current {position:sticky;top:0;z-index:2;display:grid;width:100%;gap:.35rem;padding:.8rem 1rem;text-align:left;border:1px solid var(--green);border-radius:1rem;background:var(--soft,#edf5ed);color:var(--green-deep);font:inherit}
 .orders-current strong {font-size:1.12rem}
 .orders-current span {font-size:.88rem}
+.orders-current {gap:.2rem;padding:.55rem .8rem;background:var(--card,#fff)}
+.orders-current-title {display:flex;align-items:baseline;flex-wrap:wrap;gap:.15rem .55rem}
+.orders-current-title>b {margin-inline-start:auto}
+.orders-current [data-order-energy],.orders-current [data-order-estimate] {font-variant-numeric:tabular-nums}
 .order-insights dl,.order-facts {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.6rem;margin:.8rem 0}
 .order-insights dt,.order-facts dt,.history-order time,.history-order small {font-size:.8rem;color:var(--muted)}
 .order-insights dd,.order-facts dd {margin:.25rem 0 0;font-weight:730;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}

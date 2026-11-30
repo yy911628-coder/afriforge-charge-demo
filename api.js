@@ -12,6 +12,13 @@ class ChargeApiError extends Error {
 }
 
 const AFEApi = (() => {
+  const statusReads=new Map();
+  function sessionStatus(pass,live=false){
+    const path='/api/ocpi/session-status'+(live?'?view=live':'');
+    const key=JSON.stringify([pass,path,AFEAuth.token()]);
+    if(!statusReads.has(key))statusReads.set(key,request(path,pass).finally(()=>statusReads.delete(key)));
+    return statusReads.get(key);
+  }
   function endpoint(path) {
     if (!AFE_BASE_URL) throw new ChargeApiError(0, 'PRODUCTION_BACKEND_NOT_CONFIGURED');
     let base;
@@ -62,7 +69,7 @@ const AFEApi = (() => {
     createCheckout: (pass, body) => request('/api/payments/checkout', pass, body),
     paymentStatus: pass => request('/api/payments/status', pass),
     commandCapabilities: () => request('/api/ocpi/command-capabilities'),
-    sessionStatus: pass => request('/api/ocpi/session-status', pass),
+    sessionStatus,
     cancelStart: (pass,target) => request('/api/charge/cancel-start',pass,{target}),
     startSession: (pass,target,funded=false) => request(funded?'/api/charge/start':'/api/ocpi/start-session',pass,{target}),
     stopSession: (pass,target) => request('/api/ocpi/stop-session',pass,{target})

@@ -95,7 +95,7 @@ function productionPayments({tr, esc, pair, render, getAccount, getGun, onStatio
   }
   async function checkStatus() {
     if (!AFE_BASE_URL || !AFEAuth.token() || !current || busy) return;
-    if(['wallet','card'].includes(current.funding)){await commands.query();return;}
+    if(['wallet','card'].includes(current.funding)){await commands.query(undefined,undefined,'live');return;}
     busy = true; error = ''; receipt = null; render();
     try {
       const result = await AFEApi.paymentStatus(current.pass);
@@ -433,7 +433,7 @@ function productionPayments({tr, esc, pair, render, getAccount, getGun, onStatio
     if(name==='end-preview'){preview.finish();render();return;}
     if(name==='station-start'){void stationStart(gun);return;}
     if (name === 'payment-status') void checkStatus();
-    if (name === 'session-status') void commands.query();
+    if (name === 'session-status') void commands.query(undefined,undefined,'manual');
     if (name === 'cancel-start') commands.showCancel();
     if (name === 'start-charge' || name === 'stop-charge') void commands.send(name,gun);
     if (name === 'close-payment' && !busy && !commands.isBusy()) { commands.clear(); current = null; receipt = null; error = ''; save(); render(); }
@@ -443,6 +443,10 @@ function productionPayments({tr, esc, pair, render, getAccount, getGun, onStatio
     if(commands.pendingRead())await commands.pendingRead();
     if(busy || commands.isBusy())return;
     if(!passFormat.test(grant.pass) || !attemptFormat.test(grant.attemptId) || !targetValid(grant.target))throw new ChargeApiError(502,'PAYMENT_ORDER_MISMATCH');
+    if(current?.id===grant.attemptId && current.pass===grant.pass && targetFields.every(k=>current.target?.[k]===grant.target[k])){
+      if(!commands.recentStatus(current.id))await checkStatus();
+      return;
+    }
     commands.clear();receipt=null;current={pass:grant.pass,id:grant.attemptId,target:grant.target,amount:grant.amount,...(['card','wallet'].includes(grant.funding) && {funding:grant.funding,useTestCredit:grant.useTestCredit===true})};
     save();await checkStatus();
   }
@@ -450,7 +454,7 @@ function productionPayments({tr, esc, pair, render, getAccount, getGun, onStatio
     selectCredit(checked,gun){testCreditChoice=checked && eligibleCredit(gun)?getAccount().owner():'';error='';render();},
     resetCredit(){testCreditChoice='';},
     fundingReady,selectionKey:()=>JSON.stringify([getAccount().owner(),vehicle(),fundingChoice,selectedCardId,testCreditChoice,current?.id]),
-    acceptsStationStatus,footer,preview,vehicle,sessionScreen:commands.screen,sessionFooter:commands.sessionFooter,hasDispatch:commands.hasStart,syncWaitView:commands.syncWaitView,
+    acceptsStationStatus,footer,preview,vehicle,sessionScreen:commands.screen,syncScreen:commands.syncScreen,sessionFooter:commands.sessionFooter,hasDispatch:commands.hasStart,syncWaitView:commands.syncWaitView,
     chooseVehicle(id){selectedVehicle=id;render();},
     returned(result){syncPreference();fundingChoice=result.funding;selectedVehicle=result.vehicleId || '';if(result.funding==='card')selectedCardId=result.cardId || null;menuOpen=false;cardsOpen=false;rememberFunding();},
     orderId:()=>current?.id,recentStatus:commands.recentStatus,

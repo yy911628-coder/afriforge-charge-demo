@@ -7,6 +7,8 @@ function driverMeter(previous,sample){
   const regresses=endedReading(previous) && !endedReading(sample) ||
     previous?.status==='ACTIVE' && ['PENDING','RESERVATION'].includes(sample.status);
   const next=(stale && !endedReading(sample)) || regresses?{...previous}:{...previous,...sample};
+  if(previous?.updatedAt && !(Date.parse(next.updatedAt)>=Date.parse(previous.updatedAt)))next.updatedAt=previous.updatedAt;
+  if(next.soc==null && Number.isFinite(previous?.soc))next.soc=previous.soc;
   const values=[previous?.kwh,sample.kwh].filter(n=>Number.isFinite(n) && n>=0);
   if(values.length)next.kwh=Math.max(...values);
   return next;
@@ -20,7 +22,9 @@ function productionCommands({tr, esc, pair, render, password, getOrder, getPayme
   const sessionStates = ['NOT_STARTED','NOT_CHECKED','MATCHED','NOT_FOUND','AMBIGUOUS','INVALID_RECORD','LOOKUP_UNAVAILABLE'];
   const ocpiStates = ['PENDING','ACTIVE','COMPLETED','INVALID','RESERVATION'];
   let capability = null, data = null, busy = false, checkingAccess = false;
-  let error = '', poll, socTimer, durationTimer, lastSession=null, sending='', queuedStop=null, uncertain = false, stopUnconfirmed = false;
+  let error = '', poll, displayTimer, displayRoot=null, lastSession=null, sending='', queuedStop=null, uncertain = false, stopUnconfirmed = false;
+  let manualRefresh=false,meterValues=null;
+  const siteClock=new Intl.DateTimeFormat('en-GB',{timeZone:'Africa/Johannesburg',hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'});
   let cancelFlight=null,statusFlight=null,cancelExpected=false,cancelError=false,chargeWon=false,wait=null,waitTimer,openPrompt=null,lastLookup=0;
   const slowText=()=>tr('The charger is responding slowly. Check that the cable is plugged in. You can keep waiting, or cancel and scan again.','桩端响应较慢，请检查是否已插好枪。您可以继续等待，或取消后重新扫码。');
   const clockKey='afe.start-wait.'+AFE_BASE_URL;
@@ -28,7 +32,7 @@ function productionCommands({tr, esc, pair, render, password, getOrder, getPayme
   function saveClock(){try{sessionStorage.setItem(clockKey,JSON.stringify(wait));}catch{}}
   function clear() {
     clearTimeout(waitTimer);dismissPrompt();wait=null;cancelFlight=null;cancelExpected=false;cancelError=false;chargeWon=false;lastLookup=0;
-    clearTimeout(poll);clearTimeout(socTimer);clearTimeout(durationTimer);lastSession=null;sending='';queuedStop=null;
+    clearTimeout(poll);clearInterval(displayTimer);displayTimer=null;displayRoot=null;meterValues=null;manualRefresh=false;lastSession=null;sending='';queuedStop=null;
     data = null; error = ''; uncertain = false; stopUnconfirmed = false;
   }
   function safeResult(value,order) {
@@ -52,11 +56,12 @@ function productionCommands({tr, esc, pair, render, password, getOrder, getPayme
     }
   }
   const finalBill=()=>data?.wallet?.settlement==='SETTLED' && Number.isSafeInteger(data.wallet.costCents);
-  const closedStart=()=>data?.wallet?.settlement==='CLOSED_UNCONFIRMED' && !active();
+  const knownActive=()=>lastSession?.status==='ACTIVE' || active();
+  const closedStart=()=>data?.wallet?.settlement==='CLOSED_UNCONFIRMED' && !knownActive();
   const declined=result=>!!result && result!=='ACCEPTED' && result!=='TIMEOUT';
   const refused=c=>declined(c?.ack) || declined(c?.callback);
   const isClosed=()=>!!data && (data.cancellation==='CANCELLED' || finalBill() || closedStart() || data.wallet?.settlement==='REJECTED' ||
-    (refused(data.start) && data.cancellation!=='REQUESTED' && !active() && !finished()));
+    (refused(data.start) && data.cancellation!=='REQUESTED' && !knownActive() && !finished()));
   function failureText(code) {
     if(code==='TARGET_RESERVATION_UNVERIFIED')return tr('AFE could not confirm your access to this connector. No start was sent. Ask the site operator to check it.','AFE 尚未确认你的账户可使用这把枪。此次启动指令未发送，请联系场站核对。');
     if(code==='TARGET_RESERVATION_LOOKUP_UNAVAILABLE')return tr('Reservation details are unavailable. Try again.','暂时无法读取桩端预约，请重新查询。');
@@ -76,12 +81,12 @@ function productionCommands({tr, esc, pair, render, password, getOrder, getPayme
     clearTimeout(poll);
     const waitingForBill=['wallet','card'].includes(data?.funding) && !['SETTLED','REJECTED','PAYMENT_REQUIRED'].includes(data.wallet?.settlement);
     if (data?.start && !finalBill() && !closedStart() && data.cancellation!=='CANCELLED' &&
-        (!finished() || waitingForBill) && (!refused(data.start) || active() || data.cancellation==='REQUESTED') && !document.hidden) {
+        (!finished() || waitingForBill) && (!refused(data.start) || knownActive() || data.cancellation==='REQUESTED') && !document.hidden) {
       poll=setTimeout(() => {
         if (document.hidden) return;
         if (document.activeElement?.matches('input,select')) {pollSoon();return;}
-        void query();
-      },finished()?15000:data.stop || !lastSession?4000:8000);
+        void query(undefined,undefined,'live');
+      },onStation() && !uncertain?3000:8000);
     }
   }
   async function load() {
@@ -97,7 +102,7 @@ function productionCommands({tr, esc, pair, render, password, getOrder, getPayme
   }
   function waiting(){
     return !!data?.start && !isClosed() && !data.stop && !finished() && !chargeWon &&
-      !(lastSession?.status==='ACTIVE' && (!active() || lastSession.kwh>0)) && data.cancellation!=='STARTED' &&
+      lastSession?.status!=='ACTIVE' && !(lastSession?.kwh>0) && data.cancellation!=='STARTED' &&
       !['AWAITING_CDR','PAYMENT_PENDING','PAYMENT_REQUIRED'].includes(data.wallet?.settlement);
   }
   function waitClock(){
@@ -192,16 +197,23 @@ function productionCommands({tr, esc, pair, render, password, getOrder, getPayme
       if(getOrder()===order){render();if(!busy)void query();}
     }
   }
-  async function query(replacement, storeOriginal) {
+  async function query(replacement, storeOriginal,mode='normal') {
     const order=getOrder();
-    if (!order || busy || !AFE_BASE_URL) return;
+    if (!order || !AFE_BASE_URL) return;
+    if(busy){
+      if(!replacement && statusFlight){
+        if(mode==='manual'){manualRefresh=true;syncRefresh();}
+        return statusFlight;
+      }
+      return;
+    }
     clearTimeout(poll);
     const pass=replacement || order.pass;
     let finishRead;
     const flight=new Promise(done=>{finishRead=done;});statusFlight=flight;
-    busy=true; error=''; render();
+    busy=true;manualRefresh=mode==='manual';error='';syncRefresh();
     try {
-      const value=await AFEApi.sessionStatus(pass);
+      const value=await AFEApi.sessionStatus(pass,mode==='live');
       if (getOrder()!==order) return;
       if (!safeResult(value,order) || (data && (value.attemptId!==data.attemptId || !same(value.target,data.target)))) {
         throw new ChargeApiError(502,'SESSION_ORDER_MISMATCH');
@@ -211,19 +223,21 @@ function productionCommands({tr, esc, pair, render, password, getOrder, getPayme
         storeOriginal(pass,value);
       }
       const wasSettled=finalBill();
+      const wasActive=lastSession?.status==='ACTIVE',previousSettlement=data?.wallet?.settlement;
       retainReading(value);
       if (value.stop?.ack==='ACCEPTED' || value.stop?.callback==='ACCEPTED') stopUnconfirmed=false;
       // A read begun before the cancel POST must not undo an acknowledged cancellation request.
       if(data?.cancellation==='REQUESTED' && !value.cancellation)value.cancellation='REQUESTED';
-      data=value; uncertain=false;lastLookup=Date.now();observeCancellation(value);pollSoon();window.dispatchEvent(new Event('afe-charge-update'));
+      data=value; uncertain=false;lastLookup=Date.now();observeCancellation(value);pollSoon();
+      if(wasActive!==(lastSession?.status==='ACTIVE') || previousSettlement!==data?.wallet?.settlement)window.dispatchEvent(new Event('afe-charge-update'));
       if(!wasSettled && finalBill() && onStation())onSettled?.();
       return value;
     } catch(e) {
       if (getOrder()===order) { error=e instanceof ChargeApiError?e.code:'SESSION_STATUS_UNAVAILABLE'; uncertain=true;pollSoon(); }
     } finally {
       if(statusFlight===flight)statusFlight=null;
-      finishRead();
-      busy=false;
+      finishRead(getOrder()===order && !uncertain?data:undefined);
+      busy=false;manualRefresh=false;
       const stop=queuedStop;queuedStop=null;
       if(stop===order && getOrder()===order && active() && !uncertain && !data.stop)void send('stop-charge');
       render();
@@ -258,28 +272,46 @@ function productionCommands({tr, esc, pair, render, password, getOrder, getPayme
     const begun=Date.parse(lastSession?.startedAt || data.start.requestedAt);
     return Math.min(100,65+Math.floor(Math.max(0,Date.now()-begun)/10000));
   }
-  function tickSoc(){
-    clearTimeout(socTimer);
-    if(document.hidden || !active() || finalBill() || Number.isFinite(lastSession?.soc) || !getOrder()?.useTestCredit)return;
-    const n=simulatedSoc();
-    document.querySelectorAll('[data-demo-soc]').forEach(el=>{el.textContent=n+'%';});
-    document.querySelectorAll('[data-demo-battery]').forEach(el=>{el.style.setProperty('--soc',n+'%');});
-    if(n<100)socTimer=setTimeout(tickSoc,10000-(Math.max(0,Date.now()-Date.parse(lastSession?.startedAt || data.start.requestedAt))%10000));
-  }
   function durationText(began) {
     if(!isoTime(began))return '—';
     const sec=Math.max(0,Math.floor((Date.now()-Date.parse(began))/1000));
     return [Math.floor(sec/3600),Math.floor(sec/60)%60,sec%60].map(n=>String(n).padStart(2,'0')).join(':');
   }
-  function tickDuration(){
-    clearTimeout(durationTimer);
-    if(document.hidden || !active() || finalBill())return;
-    durationTimer=setTimeout(()=>{
-      const nodes=document.querySelectorAll('[data-charge-duration]');
-      if(!nodes.length)return;
-      for(const el of nodes)el.textContent=durationText(lastSession?.startedAt);
-      tickDuration();
-    },1000);
+  function write(selector,text){
+    const node=displayRoot?.querySelector(selector);
+    if(node && node.textContent!==text)node.textContent=text;
+  }
+  function syncRefresh(){
+    const button=displayRoot?.querySelector('[data-act="session-status"]');
+    if(!button)return;
+    button.disabled=manualRefresh || !!sending;
+    button.setAttribute('aria-busy',String(manualRefresh));
+    write('[data-act="session-status"]',manualRefresh?tr('Updating…','正在更新…'):tr('Refresh charging status','更新充电状态'));
+  }
+  function updateClock(){
+    if(!displayRoot || document.hidden || !meterValues)return;
+    write('[data-charge-duration]',durationText(lastSession?.startedAt));
+    const stamp=Date.parse(lastSession?.updatedAt);
+    if(Number.isFinite(stamp) && displayRoot.querySelector('[data-meter-time]')){
+      const label=Date.now()-stamp>=45000?tr('Waiting for a new reading · last update ','等候新读数 · 桩端上次更新 '):tr('Charger updated ','桩端更新 ');
+      write('[data-meter-time]',label+siteClock.format(stamp));
+    }
+    const battery=displayRoot.querySelector('[data-charge-battery]');
+    if(battery){
+      const pct=battery.hasAttribute('data-demo-battery')?simulatedSoc():Math.round(lastSession.soc);
+      write('[data-battery-percent]',pct+'%');
+      if(battery.style.getPropertyValue('--soc')!==pct+'%')battery.style.setProperty('--soc',pct+'%');
+    }
+  }
+  function syncScreen(root){
+    displayRoot=onStation()?root.querySelector('.session-view'):null;
+    if(displayRoot && meterValues){
+      write('[data-meter-kwh]',meterValues.energy);write('[data-meter-cost]',meterValues.price);
+      syncRefresh();updateClock();
+    }
+    const ticking=displayRoot && !document.hidden && !!displayRoot.querySelector('[data-charge-duration],[data-meter-time]');
+    if(ticking && displayTimer==null)displayTimer=setInterval(updateClock,1000);
+    if(!ticking && displayTimer!=null){clearInterval(displayTimer);displayTimer=null;}
   }
   function screen() {
     if(!data?.start)return '';
@@ -287,7 +319,7 @@ function productionCommands({tr, esc, pair, render, password, getOrder, getPayme
     const matched=data.session.state==='MATCHED' && !uncertain;
     const ended=settled || finished() || ['AWAITING_CDR','PAYMENT_PENDING','PAYMENT_REQUIRED'].includes(w.settlement);
     const cancelled=data.cancellation==='CANCELLED';
-    const closed=closedStart() || cancelled, failed=!ended && !active() && (refused(data.start) || w.settlement==='REJECTED');
+    const closed=closedStart() || cancelled, failed=!ended && !knownActive() && (refused(data.start) || w.settlement==='REJECTED');
     const stopping=!ended && (queuedStop || sending==='stop-charge' || !!data.stop);
     const stopFailed=stopping && (refused(data.stop) || stopUnconfirmed || data.stop?.callback==='TIMEOUT');
     const receiving=matched && active() && Number.isFinite(s?.kwh) && s.kwh>0;
@@ -309,11 +341,12 @@ function productionCommands({tr, esc, pair, render, password, getOrder, getPayme
     }else if(stopFailed){heading=tr('Stop unconfirmed','停止结果待确认');message=tr('Check the charger display. If it is still charging, use Stop on the charger.','请核对桩屏。若仍在充电，请在桩屏停止。');}
     else if(stopping){heading=tr('Stopping charging','正在停止充电');message=tr('Waiting for the charger to finish.','正在等待桩端结束');}
     else if(failed){heading=tr('Charging could not start','充电未启动');message=tr('The operator or charger declined the start. Check the charger display.','桩端或运营平台已拒绝启动，请查看桩屏提示。');}
-    else if(uncertain || (s?.status==='ACTIVE' && !matched)){heading=tr('Checking charging status','正在核实充电状态');message=tr('Waiting for current readings from the charger.','正在核实桩端最新读数。');}
-    else if(receiving || chargeWon || data.cancellation==='STARTED'){
+    else if(s?.status==='ACTIVE' || chargeWon || data.cancellation==='STARTED'){
       heading=tr('Charging','正在充电');
-      if(!receiving)message=tr('Charging has started. Waiting for the first meter reading.','桩端已启动，正在等待首笔电表读数。');
+      if(uncertain || !matched)message=tr('Checking the latest charger status.','正在同步桩端最新状态。');
+      else if(!receiving)message=tr('Charging has started. Waiting for the first meter reading.','桩端已启动，正在等待首笔电表读数。');
     }
+    else if(uncertain){heading=tr('Checking charging status','正在核实充电状态');message=tr('Waiting for current readings from the charger.','正在核实桩端最新读数。');}
     else if(confirmed){heading=tr('Waiting for meter readings','等待电表读数');message=tr('The charger accepted the start. Waiting for the meter.','桩端已受理，等待电表读数');}
     else{
       heading=tr('Start submitted for '+gun,'已提交 '+gun+'启动请求');
@@ -328,24 +361,24 @@ function productionCommands({tr, esc, pair, render, password, getOrder, getPayme
     if(mayCancel && onStation() && Date.now()-waitClock().at>=90000)message=slowText();
     if(cancelling && !active())message=tr('Cancellation requested. Waiting for the charger to confirm the result.','已申请取消，正在核对桩端是否已启动。');
     if(cancelError && mayCancel && !cancelling)message=tr('Could not confirm cancellation. Refresh or try cancelling again.','暂时无法确认取消结果，请刷新状态或重试。');
-    const metric=(label,value,unit='')=>'<div><span>'+label+'</span><strong>'+value+(unit?'<small>'+unit+'</small>':'')+'</strong></div>';
-    const energy=Number.isFinite(w.energyKwh)?w.energyKwh:s?.kwh;
+    const metric=(label,key,unit='')=>'<div><span>'+label+'</span><strong><b data-meter-'+key+'></b>'+(unit?'<small>'+unit+'</small>':'')+'</strong></div>';
+    const energy=ended && Number.isFinite(w.energyKwh)?w.energyKwh:s?.kwh;
     const haveReading=ended || Number.isFinite(s?.kwh) && s.kwh>0;
     const finalCost=Number.isSafeInteger(w.costCents) && w.costCents>=0;
     const covered=settled?Math.max(0,w.costCents-(w.shortfallCents || 0)-(w.operatorReviewCents || 0)):null;
     const price=settled?amount(covered):finalCost?amount(w.costCents):haveReading && Number.isSafeInteger(w.estimatedCents)?amount(w.estimatedCents):'—';
-    let body=closed || failed?'':'<div class="session-meters">'+metric(tr('Energy delivered','已充电量'),haveReading && Number.isFinite(energy)?esc(energy===0?'0.00':String(Number(energy.toFixed(3)))):'—','kWh')+
-      metric(settled?tr('Amount charged','实扣金额'):finalCost?tr('Final cost','最终费用'):tr('Estimated cost','预估费用'),price)+'</div>';
-    if(s && active() && !ended){
-      body+='<p class="session-duration">'+tr('Elapsed time','充电时长')+' <strong data-charge-duration>'+durationText(s.startedAt)+'</strong></p>';
-      if(s.startedAt)tickDuration();
+    meterValues={energy:haveReading && Number.isFinite(energy)?(energy===0?'0.00':String(Number(energy.toFixed(3)))):'—',price};
+    let body=closed || failed?'':'<div class="session-meters">'+metric(tr('Energy delivered','已充电量'),'kwh','kWh')+
+      metric(settled?tr('Amount charged','实扣金额'):finalCost?tr('Final cost','最终费用'):tr('Estimated cost','预估费用'),'cost')+'</div>';
+    if(s?.status==='ACTIVE' && !ended){
+      body+='<p class="session-duration">'+tr('Elapsed time','充电时长')+' <strong data-charge-duration></strong></p>';
+      if(s.kwh>0 && isoTime(s.updatedAt))body+='<p class="session-sample" data-meter-time></p>';
       const measured=Number.isFinite(s.soc) && s.soc>=0 && s.soc<=100;
-      const demo=!measured && receiving && getOrder()?.useTestCredit===true;
+      const demo=!measured && s.kwh>0 && getOrder()?.useTestCredit===true;
       if(measured || demo){
-        const pct=measured?Math.round(s.soc):simulatedSoc();
-        body+='<div class="session-soc"><div class="session-battery" aria-hidden="true"><i '+(demo?'data-demo-battery ':'')+'style="--soc:'+pct+'%"></i></div><div><span>'+
-          (demo?tr('Demo SOC','演示 SOC'):tr('Vehicle battery','车辆电量'))+'</span><strong '+(demo?'data-demo-soc':'')+'>'+pct+'%</strong></div></div>';
-        if(demo)tickSoc();
+        const battery='<div class="session-soc"><div class="session-battery" aria-hidden="true"><i data-charge-battery '+(demo?'data-demo-battery':'')+'></i></div><div><span>'+
+          (demo?tr('Simulated battery level','模拟电量'):tr('Vehicle battery','车辆电量'))+'</span><strong data-battery-percent></strong></div></div>';
+        body+=demo?'<details class="session-demo"><summary>'+tr('Show demo SOC','查看演示 SOC')+'</summary>'+battery+'</details>':battery;
       }
     }
     if(w.shortfallCents>0)body+='<p>'+tr('Outstanding balance','本单待补金额')+' '+amount(w.shortfallCents)+'</p>';
@@ -359,7 +392,7 @@ function productionCommands({tr, esc, pair, render, password, getOrder, getPayme
       (message?'<p class="session-message" role="status">'+(!ended && !closed && !failed && !stopFailed?'<i class="session-spinner" aria-hidden="true"></i>':'')+message+'</p>':'')+help+
       (isClosed()?'<button type="button" class="rec-refresh" data-act="rescan-closed">'+tr('Scan again','重新扫码')+'</button>':'')+
       (ended || closed || failed?'<button type="button" class="text-action" data-act="close-payment">'+tr('Done','完成')+'</button>':'')+
-      (!isClosed()?button('session-status',tr('Refresh charging status','更新充电状态')):'')+
+      (!isClosed()?'<button class="rec-refresh" type="button" data-act="session-status">'+tr('Refresh charging status','更新充电状态')+'</button>':'')+
       (mayCancel?'<button type="button" class="text-action cancel-start" data-act="cancel-start"'+(cancelling?' disabled aria-busy="true"':'')+'>'+(cancelling?tr('Cancelling...','正在取消...'):tr('Cancel start','取消启动'))+'</button>':'')+
       (!data.canCommand && !ended && !closed && !failed?'<button class="rec-refresh" type="button" data-account="order" data-id="'+esc(getOrder().id)+'">'+tr('Resume charge controls','恢复本次充电操作')+'</button>':'')+'</section>';
   }
@@ -420,10 +453,13 @@ function productionCommands({tr, esc, pair, render, password, getOrder, getPayme
     if (!permitsCheckout(gun) && !data?.start) body+='<p>'+readiness+'</p>';
     return '<section class="rec-card"><h3>'+tr('Remote charging','远程充电')+'</h3>'+body+'</section>';
   }
-  document.addEventListener('visibilitychange',()=>{if (!document.hidden && getOrder() && data?.start) void query();});
+  document.addEventListener('visibilitychange',()=>{
+    if(document.hidden){clearInterval(displayTimer);displayTimer=null;clearTimeout(poll);return;}
+    if(getOrder() && data?.start){if(onStation())render();void query(undefined,undefined,'live');}
+  });
   function listed(gun) { return capability?.targets.some(t=>same(t,gun))===true; }
   function permitsCheckout(gun) { return capability?.enabled===true && listed(gun); }
-  return {load,query,send,card,screen,sessionFooter,failureText,syncWaitView,showCancel:()=>showPrompt('confirm'),
-    pendingRead:()=>statusFlight,recentStatus:id=>!uncertain && data?.attemptId===id && Date.now()-lastLookup<6000?data:null,
+  return {load,query,send,card,screen,syncScreen,sessionFooter,failureText,syncWaitView,showCancel:()=>showPrompt('confirm'),
+    pendingRead:()=>statusFlight,recentStatus:id=>!uncertain && data?.attemptId===id && Date.now()-lastLookup<3000?data:null,
     lastProblem:()=>failureText(error),clear,permitsCheckout,mayStart,isClosed,hasEvidence:()=>!!data,isBusy:()=>busy,hasStart:()=>!!data?.start};
 }

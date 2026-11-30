@@ -22,17 +22,21 @@ function ordersDashboard({tr,esc,render,api,owner,getPage,sessionLocation,getPay
     rows=[];totals=null;current=null;live=null;liveError=false;
     if(visible()){void load(range);void pollCurrent();}
   }
-  async function load(next){
+  async function load(next,background=false){
     if(!ranges.some(([key])=>key===next) || !visible())return;
     range=next;
     const version=++revision,query='?range='+range;
-    rows=[];totals=null;cursor=null;failed=false;more=false;moreError=false;render();
+    if(!background){rows=[];totals=null;cursor=null;failed=false;more=false;moreError=false;render();}
     try{
       const [summary,history]=await Promise.all([api('/me/orders/insights'+query),api('/me/orders/history'+query)]);
       if(version!==revision || !visible())return;
       if(!summary.totals || !Array.isArray(history.orders))throw new Error();
-      totals=summary.totals;rows=history.orders;cursor=history.next;
-    }catch{if(version===revision && visible())failed=true;}
+      const last=background && history.next?rows.findIndex(o=>o.id===history.next):-1;
+      if(last>=0 && last<rows.length-1){
+        const known=new Set(history.orders.map(o=>o.id));rows=history.orders.concat(rows.slice(last+1).filter(o=>!known.has(o.id)));
+      }else{rows=history.orders;cursor=history.next;}
+      totals=summary.totals;failed=false;
+    }catch{if(version===revision && visible() && (!background || !totals))failed=true;}
     finally{if(version===revision && visible())render();}
   }
   async function loadMore(){
@@ -65,7 +69,7 @@ function ordersDashboard({tr,esc,render,api,owner,getPage,sessionLocation,getPay
           grant=recovered;
         }
         if(!valid() || grant?.attemptId!==id)return;
-        const value=getPayments().recentStatus(id) || await AFEApi.sessionStatus(grant.pass);
+        const value=getPayments().recentStatus(id) || await AFEApi.sessionStatus(grant.pass,true);
         if(!valid())return;
         if(value.attemptId!==id || !['country_code','party_id','location_id','evse_uid','connector_id'].every(k=>current.target?.[k]===value.target?.[k]))throw new Error();
         if(['SETTLED','CANCELLED','REJECTED','CLOSED_UNCONFIRMED','AWAITING_CDR','PAYMENT_PENDING','PAYMENT_REQUIRED'].includes(value.wallet?.settlement) ||
@@ -80,8 +84,8 @@ function ordersDashboard({tr,esc,render,api,owner,getPage,sessionLocation,getPay
     }catch{if(valid())liveError=true;}
     finally{
       if(valid()){
-        if(refreshHistory || (!current && rows.some(o=>['IN_PROGRESS','AWAITING_CDR','PAYMENT_PENDING'].includes(o.status))))void load(range);else render();
-        if(!document.hidden)timer=setTimeout(pollCurrent,current?6000:15000);
+        if(!more && (refreshHistory || (!current && rows.some(o=>['IN_PROGRESS','AWAITING_CDR','PAYMENT_PENDING'].includes(o.status)))))void load(range,true);else render();
+        if(!document.hidden)timer=setTimeout(pollCurrent,current?3500:15000);
       }
     }
   }
@@ -97,9 +101,15 @@ function ordersDashboard({tr,esc,render,api,owner,getPage,sessionLocation,getPay
     if(!current)return liveError?'<p role="status">'+tr('Current charging status unavailable.','暂时无法获取当前充电状态。')+'</p>':'';
     const matched=live?.meter?.status==='ACTIVE';
     const heading=matched?tr('Currently charging','当前充电中'):liveError?tr('Checking current order','正在核实本次充电'):tr('Current order · waiting for charger','当前订单 · 等待桩端');
-    return '<button class="orders-current" type="button" data-act="return-charge" data-id="'+esc(current.id)+'"><strong>'+heading+'</strong><span>'+station(current)+
-      '</span><span>'+tr('Energy delivered','已充电量')+' <b>'+energy(live?.meter?.kwh??current.energyKwh)+'</b> · '+tr('Estimated cost','预估费用')+' <b>'+money(live?.estimate)+
-      '</b></span><span>'+tr('View charging details','查看充电详情')+' ›</span></button>';
+    return '<button class="orders-current" type="button" data-act="return-charge" data-id="'+esc(current.id)+'"><span class="orders-current-title"><strong>'+heading+'</strong> '+station(current)+' <b aria-hidden="true">›</b></span>'+
+      '<span>'+tr('Energy delivered','已充电量')+' <b data-order-energy></b> · '+tr('Estimated cost','预估费用')+' <b data-order-estimate></b></span></button>';
+  }
+  function syncOrderMeter(root){
+    const meters=root.querySelector('[data-order-energy]');if(!meters || !current)return;
+    const kwh=live?.meter?.kwh??current.energyKwh,price=root.querySelector('[data-order-estimate]');
+    const text=kwh>0?energy(kwh):'—',amount=kwh>0?money(live?.estimate):'—';
+    if(meters.textContent!==text)meters.textContent=text;
+    if(price.textContent!==amount)price.textContent=amount;
   }
   function screen(){
     const filter='<div role="group" class="order-ranges" aria-label="'+tr('Date range','时间范围')+'">'+ranges.map(([key,en,zh])=>
@@ -120,7 +130,7 @@ function ordersDashboard({tr,esc,render,api,owner,getPage,sessionLocation,getPay
     }
     return '<h1>'+tr('Orders','订单')+'</h1>'+pinned()+filter+body;
   }
-  return {enter,leave,load,loadMore,screen,current:()=>current,
+  return {enter,leave,load,loadMore,screen,syncOrderMeter,current:()=>current,
     select(id){detail=rows.find(o=>o.id===id);return !!detail;},
     detail:()=>detail && '<button class="text-action" data-page="orders">‹ '+tr('Orders','订单')+'</button><h1>'+tr('Order details','订单详情')+'</h1><section class="app-card rec-card">'+
       '<h2>'+station(detail)+'</h2><p>'+datetime(detail)+' · '+label(detail)+'</p>'+facts(detail)+(Number.isSafeInteger(detail.costCents)?'<p>'+tr('Final bill','最终账单')+' '+money(detail.costCents)+'</p>':'')+(detail.useTestCredit && Number.isSafeInteger(detail.fundedCents)?

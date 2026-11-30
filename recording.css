@@ -302,6 +302,11 @@ html[data-theme=dark] .station-primary:not(:disabled) { background:#9ce2b1; colo
 .session-view .session-meters strong { color:var(--green-deep); font-size:clamp(1.65rem,7.5vw,2.5rem); }
 .session-view .session-duration { color:var(--muted); }
 .session-view .session-duration strong { color:var(--text); font-variant-numeric:tabular-nums; }
+.session-view .session-meters strong { font-variant-numeric:tabular-nums; }
+.session-view .session-meters strong b { font-weight:inherit; }
+.session-view .session-sample { margin:.25rem 0 .65rem; font-size:.84rem; color:var(--muted); font-variant-numeric:tabular-nums; }
+.session-demo { color:var(--muted); font-size:.9rem; }
+.session-demo summary { cursor:pointer; padding:.65rem 0; }
 .session-view .session-soc { padding:10px 14px; }
 .session-view .session-soc strong { font-size:1.25rem; }
 .session-help a { display:inline-flex; align-items:center; text-decoration:underline; }

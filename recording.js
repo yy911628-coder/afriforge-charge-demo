@@ -203,7 +203,7 @@
     if(!target)return;
     autoPick=false;manuallySelected=false;resumeConnector(target);
     navigate('station');
-    void payments.checkStatus();
+    if(!payments.recentStatus(id))void payments.checkStatus();
   }
   function resumeConnector(target) {
     if (manuallySelected) return selectedGun();
@@ -401,6 +401,8 @@
       root.scrollTop = scroll;
       lastContent = content; renderedPage = page;
     }
+    payments.syncScreen(root);
+    if(page==='orders')account.syncOrderMeter(root);
     syncDriverMap(root,tr,locations,stationSheet.open);
     stationSheet.update();
     const walletTab=page==='wallet' || page==='wallet-refunds';
@@ -432,7 +434,7 @@
     page = next;
     if(changed) account.enter(next);
     render();
-    if(changed && next==='station' && (!sourceTime || Date.now()-Date.parse(sourceTime)>8000))void refreshSites();
+    if(changed && next==='station' && !payments.hasDispatch() && (!sourceTime || Date.now()-Date.parse(sourceTime)>8000))void refreshSites();
   }
   function showCode(raw, feedback = root.querySelector('[data-scan-message]'), fromCamera=false) {
     if (!feedback) return;
@@ -567,19 +569,19 @@
     if(page==='home' || page==='account-loading') navigate(next,false);
     else if (page==='station' && account.active()) { render(); void account.loadWallet(); }
   });
-  void Promise.all([sitesReady,payments.loadCapability(),payments.loadCommands(),ready])
+  const currentOrderReady=ready.then(()=>{
+    if(account.active())return Promise.all([payments.checkStatus(),account.loadOrders()]);
+  });
+  void Promise.all([sitesReady,payments.loadCapability(),payments.loadCommands(),currentOrderReady])
     .then(async()=>{
-      if(account.active()){
-        await Promise.all([payments.checkStatus(),account.loadOrders()]);
-        await payments.finishReturn(resumeConnector);
-      }
+      if(account.active())await payments.finishReturn(resumeConnector);
       if(launchAtStation && page==='home' && payments.closedOrderId())payments.releaseClosed();
       if(launchAtStation && page==='home' && locations.length===1 && !document.hidden && !homeOrder() && !payments.hasOrder() && pluggedOptions(selectedSite()).length)openStation(selectedSite());
       render();
     });
   function pollCatalog(){
     if(document.hidden)return;
-    if(page==='station' || (page==='wallet' && pendingPaymentReturn) || (page==='home' && (!sourceTime || Date.now()-Date.parse(sourceTime)>=30000)))void refreshSites();
+    if((page==='station' && !payments.hasDispatch()) || (page==='wallet' && pendingPaymentReturn) || (page==='home' && (!sourceTime || Date.now()-Date.parse(sourceTime)>=30000)))void refreshSites();
   }
   setInterval(pollCatalog,8000);
   document.addEventListener('visibilitychange',()=>{
