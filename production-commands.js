@@ -11,6 +11,8 @@ function driverMeter(previous,sample){
   if(next.soc==null && Number.isFinite(previous?.soc))next.soc=previous.soc;
   const values=[previous?.kwh,sample.kwh].filter(n=>Number.isFinite(n) && n>=0);
   if(values.length)next.kwh=Math.max(...values);
+  const oldPower=previous?.power,newPower=sample.power;
+  if(oldPower && (!newPower || Date.parse(oldPower.at)>Date.parse(newPower.at)))next.power=oldPower;
   return next;
 }
 const driverSessionError=value=>value?.session_error===true || String(value?.status).toUpperCase()==='SESSION_ERROR' ||
@@ -63,6 +65,7 @@ function productionCommands({tr, esc, pair, render, password, getOrder, getPayme
   function active() { return data?.session.state==='MATCHED' && data.session.status==='ACTIVE'; }
   function finished() { return endedReading(lastSession) || data?.session.state==='MATCHED' && endedReading(data.session); }
   function retainReading(value){
+    const previousMeter=lastSession;
     if(driverSessionError(value) || data?.session_error===true){
       value.session_error=true;
       if(value.session?.state==='MATCHED')value.session={...value.session,status:'COMPLETED'};
@@ -70,7 +73,9 @@ function productionCommands({tr, esc, pair, render, password, getOrder, getPayme
     lastSession=driverMeter(driverMeter(lastSession,value.observedSession),value.session);
     if(value.session_error && lastSession)lastSession={...lastSession,status:'COMPLETED'};
     if(data?.attemptId===value.attemptId && Number.isSafeInteger(data.wallet?.estimatedCents) && value.wallet){
-      value.wallet.estimatedCents=Math.max(value.wallet.estimatedCents??0,data.wallet.estimatedCents);
+      const incoming=driverMeter(value.observedSession,value.session);
+      if(!Number.isSafeInteger(value.wallet.estimatedCents) || (previousMeter && (!incoming || incoming.kwh<previousMeter.kwh || Date.parse(incoming.updatedAt)<Date.parse(previousMeter.updatedAt))))
+        value.wallet.estimatedCents=data.wallet.estimatedCents;
     }
   }
   const finalBill=()=>data?.wallet?.settlement==='SETTLED' && Number.isSafeInteger(data.wallet.costCents);
@@ -97,16 +102,16 @@ function productionCommands({tr, esc, pair, render, password, getOrder, getPayme
       same(gun,data.target) && gun.standard==='IEC_62196_T2_COMBO' &&
       ((['AVAILABLE','PREPARING'].includes(gun.status) && gun.vehicle_connection==='CONNECTED') || acceptsStationStatus(gun));
   }
-  function pollSoon() {
+  function pollSoon(began=Date.now()) {
     clearTimeout(poll);
     const waitingForBill=['wallet','card'].includes(data?.funding) && !['SETTLED','REJECTED','PAYMENT_REQUIRED'].includes(data.wallet?.settlement);
     if (AFEMobile.online() && data?.start && !finalBill() && !closedStart() && data.cancellation!=='CANCELLED' &&
         (!finished() || waitingForBill) && (!refused(data.start) || knownActive() || data.cancellation==='REQUESTED') && !document.hidden) {
       poll=setTimeout(() => {
         if (document.hidden) return;
-        if (document.activeElement?.matches('input,select')) {pollSoon();return;}
+        if (!onStation() && document.activeElement?.matches('input,select')) {pollSoon();return;}
         void query(undefined,undefined,'live');
-      },onStation() && !uncertain?3000:8000);
+      },Math.max(350,(onStation() && !uncertain?2000:8000)-(Date.now()-began)));
     }
   }
   async function load() {
@@ -231,6 +236,7 @@ function productionCommands({tr, esc, pair, render, password, getOrder, getPayme
     clearTimeout(poll);
     const pass=replacement || order.pass;
     const generation=networkGeneration;
+    const began=Date.now();
     let finishRead;
     const flight=new Promise(done=>{finishRead=done;});statusFlight=flight;
     busy=true;manualRefresh=mode==='manual';error='';syncRefresh();
@@ -250,7 +256,7 @@ function productionCommands({tr, esc, pair, render, password, getOrder, getPayme
       if (value.stop?.ack==='ACCEPTED' || value.stop?.callback==='ACCEPTED') stopUnconfirmed=false;
       // A read begun before the cancel POST must not undo an acknowledged cancellation request.
       if(data?.cancellation==='REQUESTED' && !value.cancellation)value.cancellation='REQUESTED';
-      data=value; uncertain=false;lastLookup=Date.now();observeCancellation(value);pollSoon();
+      data=value; uncertain=false;lastLookup=Date.now();observeCancellation(value);pollSoon(began);
       if(wasActive!==(lastSession?.status==='ACTIVE') || previousSettlement!==data?.wallet?.settlement)window.dispatchEvent(new Event('afe-charge-update'));
       if(value.session_error===true)onSessionError?.();
       else if(!wasSettled && finalBill() && onStation())onSettled?.();
@@ -316,10 +322,19 @@ function productionCommands({tr, esc, pair, render, password, getOrder, getPayme
   function updateClock(){
     if(!displayRoot || document.hidden || !meterValues)return;
     write('[data-charge-duration]',durationText(lastSession?.startedAt));
-    const stamp=Date.parse(lastSession?.updatedAt);
+    const stamp=Date.parse(lastSession?.energyAt || lastSession?.updatedAt);
     if(Number.isFinite(stamp) && displayRoot.querySelector('[data-meter-time]')){
       const label=Date.now()-stamp>=45000?tr('Waiting for a new reading · last update ','等候新读数 · 桩端上次更新 '):tr('Charger updated ','桩端更新 ');
       write('[data-meter-time]',label+siteClock.format(stamp));
+    }
+    const power=lastSession?.power, at=Date.parse(power?.at);
+    if(displayRoot.querySelector('[data-power-label]')){
+      const valid=Number.isFinite(power?.kw) && power.kw>=0 && Number.isFinite(at) && ['meter','period','estimate'].includes(power.source);
+      const stale=valid && (Date.now()-at>45000 || !AFEMobile.online());
+      const label=!valid || power.source==='meter'?tr('Charging power','充电功率'):power.source==='period'?tr('Period average power','时段平均功率'):tr('Estimated power','估算功率');
+      write('[data-power-label]',stale?tr('Last reading · ','上次读数 · ')+label:label);
+      write('[data-power-value]',valid?Number(power.kw.toFixed(1))+' kW':tr('Awaiting reading','等待读数'));
+      write('[data-power-note]',valid?(power.source==='estimate'?tr('From meter readings · ','按电表差值 · '):'')+siteClock.format(at):tr('Waiting for charger telemetry','等待桩端功率或两笔电表读数'));
     }
     const battery=displayRoot.querySelector('[data-charge-battery]');
     if(battery){
@@ -398,7 +413,7 @@ function productionCommands({tr, esc, pair, render, password, getOrder, getPayme
     let body=closed || failed?'':'<div class="session-meters">'+metric(tr('Energy delivered','已充电量'),'kwh','kWh')+
       metric(settled?tr('Amount charged','实扣金额'):finalCost?tr('Final cost','最终费用'):tr('Estimated cost','预估费用'),'cost')+'</div>';
     if(s?.status==='ACTIVE' && !ended){
-      body+='<p class="session-duration">'+tr('Elapsed time','充电时长')+' <strong data-charge-duration></strong></p>';
+      body+='<div class="session-live-details"><div><span data-power-label></span><strong data-power-value></strong><small data-power-note></small></div><div><span>'+tr('Elapsed time','充电时长')+'</span><strong data-charge-duration></strong></div></div>';
       if(s.kwh>0 && isoTime(s.updatedAt))body+='<p class="session-sample" data-meter-time></p>';
       const measured=Number.isFinite(s.soc) && s.soc>=0 && s.soc<=100;
       const demo=!measured && s.kwh>0 && getOrder()?.useTestCredit===true;
