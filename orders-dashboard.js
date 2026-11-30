@@ -71,12 +71,16 @@ function ordersDashboard({tr,esc,render,api,owner,getPage,sessionLocation,getPay
         if(['SETTLED','CANCELLED','REJECTED','CLOSED_UNCONFIRMED','AWAITING_CDR','PAYMENT_PENDING','PAYMENT_REQUIRED'].includes(value.wallet?.settlement) ||
            value.cancellation==='CANCELLED' || (value.session?.state==='MATCHED' && ['COMPLETED','INVALID'].includes(value.session.status))){
           current=null;live=null;refreshHistory=true;
-        }else{live=value;liveError=['LOOKUP_UNAVAILABLE','AMBIGUOUS','INVALID_RECORD'].includes(value.session?.state);}
+        }else{
+          const meter=driverMeter(driverMeter(live?.meter,value.observedSession),value.session);
+          const estimate=Math.max(live?.estimate??-1,value.wallet?.estimatedCents??-1);
+          live={...value,meter,estimate:estimate<0?null:estimate};liveError=['LOOKUP_UNAVAILABLE','AMBIGUOUS','INVALID_RECORD'].includes(value.session?.state);
+        }
       }
-    }catch{if(valid()){liveError=true;live=null;}}
+    }catch{if(valid())liveError=true;}
     finally{
       if(valid()){
-        if(refreshHistory)void load(range);else render();
+        if(refreshHistory || (!current && rows.some(o=>['IN_PROGRESS','AWAITING_CDR','PAYMENT_PENDING'].includes(o.status))))void load(range);else render();
         if(!document.hidden)timer=setTimeout(pollCurrent,current?6000:15000);
       }
     }
@@ -91,10 +95,10 @@ function ordersDashboard({tr,esc,render,api,owner,getPage,sessionLocation,getPay
   }
   function pinned(){
     if(!current)return liveError?'<p role="status">'+tr('Current charging status unavailable.','暂时无法获取当前充电状态。')+'</p>':'';
-    const matched=live?.session?.state==='MATCHED' && live.session.status==='ACTIVE';
+    const matched=live?.meter?.status==='ACTIVE';
     const heading=matched?tr('Currently charging','当前充电中'):liveError?tr('Checking current order','正在核实本次充电'):tr('Current order · waiting for charger','当前订单 · 等待桩端');
     return '<button class="orders-current" type="button" data-act="return-charge" data-id="'+esc(current.id)+'"><strong>'+heading+'</strong><span>'+station(current)+
-      '</span><span>'+tr('Energy delivered','已充电量')+' <b>'+energy(matched?live.session.kwh:null)+'</b> · '+tr('Estimated cost','预估费用')+' <b>'+money(matched?live.wallet?.estimatedCents:null)+
+      '</span><span>'+tr('Energy delivered','已充电量')+' <b>'+energy(live?.meter?.kwh??current.energyKwh)+'</b> · '+tr('Estimated cost','预估费用')+' <b>'+money(live?.estimate)+
       '</b></span><span>'+tr('View charging details','查看充电详情')+' ›</span></button>';
   }
   function screen(){
@@ -119,7 +123,7 @@ function ordersDashboard({tr,esc,render,api,owner,getPage,sessionLocation,getPay
   return {enter,leave,load,loadMore,screen,current:()=>current,
     select(id){detail=rows.find(o=>o.id===id);return !!detail;},
     detail:()=>detail && '<button class="text-action" data-page="orders">‹ '+tr('Orders','订单')+'</button><h1>'+tr('Order details','订单详情')+'</h1><section class="app-card rec-card">'+
-      '<h2>'+station(detail)+'</h2><p>'+datetime(detail)+' · '+label(detail)+'</p>'+facts(detail)+(detail.useTestCredit && Number.isSafeInteger(detail.fundedCents)?
+      '<h2>'+station(detail)+'</h2><p>'+datetime(detail)+' · '+label(detail)+'</p>'+facts(detail)+(Number.isSafeInteger(detail.costCents)?'<p>'+tr('Final bill','最终账单')+' '+money(detail.costCents)+'</p>':'')+(detail.useTestCredit && Number.isSafeInteger(detail.fundedCents)?
       '<p>'+tr('Paid from test credit','试充额度抵扣')+' '+money(detail.fundedCents)+'</p>':'')+
       (detail.shortfallCents || detail.outstandingCents?'<p>'+tr('Outstanding balance','本单待补金额')+' '+money(detail.shortfallCents || detail.outstandingCents)+'</p>':'')+
       (detail.operatorReviewCents?'<p>'+tr('Pending operator review','待运营核对差额')+' '+money(detail.operatorReviewCents)+'</p>':'')+

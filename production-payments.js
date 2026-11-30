@@ -15,7 +15,7 @@ function productionPayments({tr, esc, pair, render, getAccount, getGun, onStatio
   let current = null, capability = null, receipt = null, busy = false, error = '', checkingAccess = false;
   let capabilityError = '', signedReturnIntent = null, returnEvidence = null;
   const commands=productionCommands({tr,esc,pair,render,password,getOrder:()=>current,getPayment:()=>receipt,targetValid,acceptsStationStatus,sessionLocation,gunName,onStation,
-    toast:text=>getAccount().toastText(text),onCancelled(){
+    toast:text=>getAccount().toastText(text),onSettled:()=>navigate('order-info'),onCancelled(){
       const leave=onStation();
       commands.clear();current=null;receipt=null;error='';save();
       if(leave)navigate('home');else render();

@@ -1,6 +1,17 @@
 'use strict';
 
-function productionCommands({tr, esc, pair, render, password, getOrder, getPayment, targetValid, acceptsStationStatus, sessionLocation, gunName,onStation,onCancelled,toast}) {
+const endedReading=s=>s?.status==='COMPLETED' || s?.status==='INVALID';
+function driverMeter(previous,sample){
+  if(sample?.state!=='MATCHED' || typeof sample.id!=='string' || previous && previous.id!==sample.id)return previous;
+  const stale=Date.parse(sample.updatedAt)<Date.parse(previous?.updatedAt);
+  const regresses=endedReading(previous) && !endedReading(sample) ||
+    previous?.status==='ACTIVE' && ['PENDING','RESERVATION'].includes(sample.status);
+  const next=(stale && !endedReading(sample)) || regresses?{...previous}:{...previous,...sample};
+  const values=[previous?.kwh,sample.kwh].filter(n=>Number.isFinite(n) && n>=0);
+  if(values.length)next.kwh=Math.max(...values);
+  return next;
+}
+function productionCommands({tr, esc, pair, render, password, getOrder, getPayment, targetValid, acceptsStationStatus, sessionLocation, gunName,onStation,onCancelled,onSettled,toast}) {
   const fields = ['country_code','party_id','location_id','evse_uid','connector_id'];
   const same = (a,b) => targetValid(a) && targetValid(b) && fields.every(key => a[key]===b[key]);
   const isoTime = input => typeof input==='string' && Number.isFinite(Date.parse(input));
@@ -33,7 +44,13 @@ function productionCommands({tr, esc, pair, render, password, getOrder, getPayme
         (command.callbackAt==null || isoTime(command.callbackAt))));
   }
   function active() { return data?.session.state==='MATCHED' && data.session.status==='ACTIVE'; }
-  function finished() { return data?.session.state==='MATCHED' && ['COMPLETED','INVALID'].includes(data.session.status); }
+  function finished() { return endedReading(lastSession) || data?.session.state==='MATCHED' && endedReading(data.session); }
+  function retainReading(value){
+    lastSession=driverMeter(driverMeter(lastSession,value.observedSession),value.session);
+    if(data?.attemptId===value.attemptId && Number.isSafeInteger(data.wallet?.estimatedCents) && value.wallet){
+      value.wallet.estimatedCents=Math.max(value.wallet.estimatedCents??0,data.wallet.estimatedCents);
+    }
+  }
   const finalBill=()=>data?.wallet?.settlement==='SETTLED' && Number.isSafeInteger(data.wallet.costCents);
   const closedStart=()=>data?.wallet?.settlement==='CLOSED_UNCONFIRMED' && !active();
   const declined=result=>!!result && result!=='ACCEPTED' && result!=='TIMEOUT';
@@ -162,7 +179,7 @@ function productionCommands({tr, esc, pair, render, password, getOrder, getPayme
         await statusFlight;
         if(cancelFlight!==ticket || getOrder()!==order)return;
       }
-      if(value.session.state==='MATCHED')lastSession=value.session;
+      retainReading(value);
       data=value;uncertain=false;observeCancellation(value);
     }catch(e){
       if(e?.code==='ORDER_ALREADY_ENDED' && cancelFlight===ticket){
@@ -193,11 +210,13 @@ function productionCommands({tr, esc, pair, render, password, getOrder, getPayme
         if (!value.canCommand) throw new ChargeApiError(403,'ORIGINAL_OPERATOR_PASS_REQUIRED');
         storeOriginal(pass,value);
       }
-      if (value.session.state==='MATCHED') lastSession=value.session;
+      const wasSettled=finalBill();
+      retainReading(value);
       if (value.stop?.ack==='ACCEPTED' || value.stop?.callback==='ACCEPTED') stopUnconfirmed=false;
       // A read begun before the cancel POST must not undo an acknowledged cancellation request.
       if(data?.cancellation==='REQUESTED' && !value.cancellation)value.cancellation='REQUESTED';
       data=value; uncertain=false;lastLookup=Date.now();observeCancellation(value);pollSoon();window.dispatchEvent(new Event('afe-charge-update'));
+      if(!wasSettled && finalBill() && onStation())onSettled?.();
       return value;
     } catch(e) {
       if (getOrder()===order) { error=e instanceof ChargeApiError?e.code:'SESSION_STATUS_UNAVAILABLE'; uncertain=true;pollSoon(); }
@@ -311,7 +330,7 @@ function productionCommands({tr, esc, pair, render, password, getOrder, getPayme
     if(cancelError && mayCancel && !cancelling)message=tr('Could not confirm cancellation. Refresh or try cancelling again.','暂时无法确认取消结果，请刷新状态或重试。');
     const metric=(label,value,unit='')=>'<div><span>'+label+'</span><strong>'+value+(unit?'<small>'+unit+'</small>':'')+'</strong></div>';
     const energy=Number.isFinite(w.energyKwh)?w.energyKwh:s?.kwh;
-    const haveReading=ended || receiving || (stopping && matched && s?.kwh>0);
+    const haveReading=ended || Number.isFinite(s?.kwh) && s.kwh>0;
     const finalCost=Number.isSafeInteger(w.costCents) && w.costCents>=0;
     const covered=settled?Math.max(0,w.costCents-(w.shortfallCents || 0)-(w.operatorReviewCents || 0)):null;
     const price=settled?amount(covered):finalCost?amount(w.costCents):haveReading && Number.isSafeInteger(w.estimatedCents)?amount(w.estimatedCents):'—';

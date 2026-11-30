@@ -146,6 +146,11 @@ function driverAccount({root,tr,esc,navigate,render,getPage,getPayments,getCharg
   let notifications=[],notificationOwner='',notifying=false,notificationError=false;
   function notificationText(n){
     const amount=money(n.costCents || 0).replace(/^R\s*/,'');
+    if(Number.isFinite(n.energyKwh) && ['TEST_CREDIT_SETTLED','WALLET_SETTLED','CARD_PAID'].includes(n.kind) && !n.shortfallCents && !n.operatorReviewCents){
+      const source=n.kind==='TEST_CREDIT_SETTLED'?tr('station test credit','本站试充额度'):n.kind==='CARD_PAID'?tr('bank card','银行卡'):tr('wallet','钱包');
+      return tr('Charging ended. '+n.energyKwh+' kWh delivered, R'+amount+' paid from '+source+'.',
+        '您的充电已结束，共充 '+n.energyKwh+' 度，'+source+'扣费 R'+amount+'。');
+    }
     switch(n.kind){
       case 'STARTED':return tr('[AFE Charge] The station opened your session. Check the meter in the app.','【AFE Charge】桩端已建立本次会话，可在 App 查看电表读数。');
       case 'TEST_CREDIT_SETTLED':return tr('Internal charging test completed. Test credit used: ','内部试充结束，本次使用运营额度 ')+money(n.fundedCents)+(n.operatorReviewCents?' · '+tr('AFE to reconcile','AFE 待核对差额')+' '+money(n.operatorReviewCents):'');
@@ -429,7 +434,10 @@ function driverAccount({root,tr,esc,navigate,render,getPage,getPayments,getCharg
       return back('station',tr('Return to charge','返回本次充电'))+title(tr('This charging order','本次充电订单'))+card('<h2>'+esc(sessionLocation(target))+'</h2>'+
         (order?'<p>'+esc(new Date(order.createdAt).toLocaleString())+'</p>'+[vehicle?.nickname,funding].filter(Boolean).map(v=>'<p>'+esc(v)+'</p>').join(''):
         '<p>'+tr('Retrieving order details…','正在读取订单资料…')+'</p>')+
-        (Number.isSafeInteger(order?.costCents)?'<p>'+tr('Final cost','最终费用')+' '+money(order.costCents)+'</p>':'')+
+        (order?.endedAt?'<p>'+tr('Charging ended','充电已结束')+' · '+esc(new Date(order.endedAt).toLocaleString(tr('en-ZA','zh-CN'),{timeZone:'Africa/Johannesburg'}))+'</p>':'')+
+        (Number.isFinite(order?.energyKwh)?'<p>'+tr('Energy delivered','已充电量')+' <strong>'+esc(String(order.energyKwh))+' kWh</strong></p>':'')+
+        (Number.isSafeInteger(order?.costCents)?'<p>'+tr('Final cost','最终费用')+' <strong>'+money(order.costCents)+'</strong></p>':order?.settlement==='AWAITING_CDR'?'<p>'+tr('Waiting for the final bill.','正在等待桩端最终账单。')+'</p>':'')+
+        (Number.isSafeInteger(order?.fundedCents)?'<p>'+tr('Paid from station test credit','本站试充额度抵扣')+' '+money(order.fundedCents)+'</p>':'')+
         (target?.location_id==='ZA41020001000001'?'<a class="text-action" href="tel:+27687259103">'+tr('Contact station','联系场站')+' · +27 68 725 9103</a>':'')+feedback());
     }
     if(page==='orders')return dashboard.screen()+feedback();
