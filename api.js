@@ -32,9 +32,13 @@ const AFEApi = (() => {
   }
 
   async function request(path, pass, body, method, needsAccount=false) {
+    if(!AFEMobile.online())throw new ChargeApiError(0,'NETWORK_OFFLINE');
     const url = endpoint(path);
     const controller = new AbortController();
-    const deadline = setTimeout(() => controller.abort(), 35000);
+    const deadline = setTimeout(() => controller.abort(), path==='/me/data-export'?120000:35000);
+    const readOnly=(method || (body===undefined?'GET':'POST'))==='GET';
+    const onNetwork=()=>{if(!AFEMobile.online())controller.abort();};
+    if(readOnly)window.addEventListener('afe-connectivity',onNetwork);
     try {
       const headers = {Accept: 'application/json'};
       const token=needsAccount || pass!==undefined ? AFEAuth.token() : null;
@@ -60,7 +64,7 @@ const AFEApi = (() => {
           ? data.error : 'BACKEND_ERROR', data.retryAfter);
       }
       return data;
-    } finally { clearTimeout(deadline); }
+    } finally { clearTimeout(deadline);if(readOnly)window.removeEventListener('afe-connectivity',onNetwork); }
   }
   return Object.freeze({
     account: (path,method='GET',body) => request(path,undefined,body,method,path==='/auth/logout' || path==='/me' || path.startsWith('/me/')),
@@ -71,7 +75,8 @@ const AFEApi = (() => {
     commandCapabilities: () => request('/api/ocpi/command-capabilities'),
     sessionStatus,
     cancelStart: (pass,target) => request('/api/charge/cancel-start',pass,{target}),
-    startSession: (pass,target,funded=false) => request(funded?'/api/charge/start':'/api/ocpi/start-session',pass,{target}),
+    startSession: (pass,target,funded=false,stopCondition) => request(funded?'/api/charge/start':'/api/ocpi/start-session',pass,
+      {target,...(stopCondition && {stopCondition})}),
     stopSession: (pass,target) => request('/api/ocpi/stop-session',pass,{target})
   });
 })();

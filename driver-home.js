@@ -10,15 +10,36 @@ function stationCoordinates(site) {
   return valid(latitude,90) && valid(longitude,180) ? [Number(latitude),Number(longitude)] : null;
 }
 
-function stationDirections(site) {
+function stationDirections(site,provider) {
   const point=stationCoordinates(site);
   if (!point) return '';
   const destination=point.join(',');
-  const apple=/iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform==='MacIntel' && navigator.maxTouchPoints>1);
-  const url=new URL(apple?'https://maps.apple.com/':'https://www.google.com/maps/dir/');
-  url.search=apple ? new URLSearchParams({daddr:destination,dirflg:'d'}) :
-    new URLSearchParams({api:'1',destination,travelmode:'driving',dir_action:'navigate'});
+  const services={
+    apple:['https://maps.apple.com/',{daddr:destination,dirflg:'d'}],
+    google:['https://www.google.com/maps/dir/',{api:'1',destination,travelmode:'driving',dir_action:'navigate'}],
+    waze:['https://www.waze.com/ul',{ll:destination,navigate:'yes',utm_source:'afe_charge'}]
+  };
+  if(!Object.hasOwn(services,provider))return '';
+  const [base,params]=services[provider],url=new URL(base);
+  url.search=new URLSearchParams(params);
   return url.href;
+}
+
+function chooseStationNavigation(site,tr){
+  const point=stationCoordinates(site);
+  if(!point)return;
+  const sheet=document.getElementById('directions-sheet');
+  sheet.querySelector('h2').textContent=tr('Choose a maps app','选择导航软件');
+  sheet.querySelector('[data-destination]').textContent=site.name || site.address;
+  for(const a of sheet.querySelectorAll('[data-provider]'))a.href=stationDirections(site,a.dataset.provider);
+  const copy=sheet.querySelector('[data-copy-coordinates]');
+  copy.textContent=tr('Copy coordinates','复制场站坐标');
+  copy.onclick=async()=>{
+    try{await navigator.clipboard.writeText(point.join(', '));copy.textContent=tr('Coordinates copied','坐标已复制');}
+    catch{copy.textContent=point.join(', ');}
+  };
+  sheet.querySelector('[data-close]').setAttribute('aria-label',tr('Close','关闭'));
+  if(!sheet.open)sheet.showModal();
 }
 
 function driverStationFacts(site,fresh,tr) {
@@ -58,12 +79,12 @@ function driverStationSheet({tr,findSite,isFresh,viewConnectors}) {
     field('guns').textContent=facts.availability;
     field('price-label').textContent=tr('Charging rate','充电费率');
     field('price').textContent=facts.price;
-    directions.href=stationDirections(site);
     field('navigate').textContent=tr('Get directions','导航到这里');
     connectors.textContent=tr('View connectors','查看枪口');
     closeButton.setAttribute('aria-label',tr('Close station details','关闭场站信息'));
   }
   closeButton.addEventListener('click',()=>sheet.close());
+  directions.addEventListener('click',()=>chooseStationNavigation(findSite(key),tr));
   sheet.addEventListener('click',event=>{
     if(event.target!==sheet)return;
     const box=sheet.getBoundingClientRect();
@@ -181,7 +202,7 @@ function driverHome({tr, esc, locations, site, loading, catalogError, configured
   if (located || rivonia) {
     const [lat,lon] = point || rivoniaCenter;
     const zoom = located ? 16 : 14;
-    mapLink = located ? stationDirections(mapSite) : 'https://www.openstreetmap.org/#map=' + zoom + '/' + lat + '/' + lon;
+    if(!located)mapLink='https://www.openstreetmap.org/#map=' + zoom + '/' + lat + '/' + lon;
     if (window.L && Math.abs(lat) <= 85.05) {
       mapContent='<div class="driver-live-map" role="region" aria-label="'+tr('Street map','街道地图')+'" data-driver-map="'+
         [lat,lon,zoom,tr('en','zh')].join('/')+'" data-lat="'+lat+'" data-lon="'+lon+'" data-pin="'+(located?'yes':'no')+'"></div>'+
@@ -197,7 +218,7 @@ function driverHome({tr, esc, locations, site, loading, catalogError, configured
     '" target="_blank" rel="noopener noreferrer">' + (located ? tr('Get directions ↗','导航到这里 ↗') : tr('Open map ↗','打开地图 ↗')) + '</a>' : '';
   const fallback = '<div class="driver-map-placeholder"><span class="driver-map-fallback-icon" aria-hidden="true">⌖</span>' +
     '<strong>' + esc(reportOnly ? 'Edenburg, Sandton' : area) + '</strong>' +
-    '<span>' + (mapLink ? tr('Map preview unavailable','地图预览暂不可用') : mapCaption) + '</span>' +
+    '<span>' + (located || mapLink ? tr('Map preview unavailable','地图预览暂不可用') : mapCaption) + '</span>' +
     (located ? '<button type="button" data-map-info="'+esc(driverStationKey(mapSite))+'">'+tr('Station details','查看场站信息')+'</button>' : '')+'</div>';
 
   function stationButton(item, index) {
@@ -206,8 +227,7 @@ function driverHome({tr, esc, locations, site, loading, catalogError, configured
     const label = isReport ? tr('From the charging order report','充电订单报表')
       : tr('View connectors','查看枪口');
     const {availability,power,price}=driverStationFacts(item,feedReady,tr);
-    const directions=stationDirections(item);
-    const actions='<div class="home-station-actions">'+(directions?'<a class="driver-map-link" href="'+esc(directions)+'" target="_blank" rel="noopener noreferrer">'+tr('Directions ↗','导航 ↗')+'</a>':'')+
+    const actions='<div class="home-station-actions">'+(stationCoordinates(item)?'<button type="button" class="driver-map-link" data-directions="'+esc(driverStationKey(item))+'">'+tr('Directions ↗','导航 ↗')+'</button>':'')+
       '<button type="button" data-page="scan">'+tr('Scan to charge','扫码充电')+'</button></div>';
     return '<button type="button" class="recommended-card driver-site" ' +
       (isReport ? 'data-act="report-site"' : 'data-site="' + index + '"') + '>' +

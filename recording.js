@@ -199,6 +199,7 @@
       await account.act('order',id);
       if(payments.orderId()!==id)return;
     }
+    if(payments.settlementView(id)?.session_error){navigate('order-info');return;}
     const target=payments.target();
     if(!target)return;
     autoPick=false;manuallySelected=false;resumeConnector(target);
@@ -215,7 +216,7 @@
   }
 
   function refreshSites() {
-    if (!AFE_BASE_URL) return Promise.resolve();
+    if (!AFE_BASE_URL || !AFEMobile.online()) return Promise.resolve();
     if (!catalogRequest) catalogRequest=updateSites().finally(()=>{catalogRequest=null;});
     return catalogRequest;
   }
@@ -387,6 +388,16 @@
   }
   function render() {
     payments.preview.syncOwner();
+    const banner=document.getElementById('connection-banner');
+    const incident=document.getElementById('session-error-banner');
+    incident.hidden=!payments.incidentVisible();
+    if(!incident.hidden){
+      const message=tr('Charging was interrupted at the charger. Check this order’s bill.','桩端异常断开，充电已中断。请查看本次结算账单。');
+      if(incident.firstElementChild.textContent!==message)incident.firstElementChild.textContent=message;
+      incident.lastElementChild.setAttribute('aria-label',tr('Dismiss warning','关闭警告'));
+    }
+    banner.hidden=AFEMobile.online();
+    if(!banner.hidden)banner.textContent=tr('Network disconnected · Updates will resume when you reconnect.','网络中断 · 恢复连接后将自动更新');
     document.documentElement.lang = chinese ? 'zh-CN' : 'en';
     langButton.textContent = chinese ? 'English' : '中文';
     langButton.setAttribute('aria-label',chinese ? 'Switch to English' : '切换为中文');
@@ -406,7 +417,7 @@
     syncDriverMap(root,tr,locations,stationSheet.open);
     stationSheet.update();
     const walletTab=page==='wallet' || page==='wallet-refunds';
-    const nav = driverNav(tr,walletTab?'wallet':page==='history-detail'?'orders':account.handles(page) && page!=='orders'?'profile':page);
+    const nav = driverNav(tr,walletTab?'wallet':['history-detail','order-info','invoice'].includes(page)?'orders':account.handles(page) && page!=='orders'?'profile':page);
     if (lastNav !== nav) { navRoot.innerHTML = nav; lastNav = nav; }
     const gun=selectedGun();
     const dock=document.getElementById('station-action');
@@ -468,8 +479,10 @@
     try { localStorage.setItem('afe.live.language',chinese ? 'zh' : 'en'); } catch {}
     render();
   }
+  document.querySelector('#session-error-banner button').addEventListener('click',()=>payments.dismissIncident());
   root.addEventListener('change', event => {
-    if(page==='station' && event.target.matches('[data-station-vehicle],[data-station-credit],[data-charge-card],input[name="charge-connector"]'))cancelPlugStart();
+    if(page==='station' && event.target.matches('[data-stop-target],[data-station-vehicle],[data-station-credit],[data-charge-card],input[name="charge-connector"]'))cancelPlugStart();
+    if(event.target.matches('[data-stop-target]')){payments.chooseStopTarget(event.target.value,selectedGun());return;}
     if(event.target.matches('[data-station-credit]')){payments.selectCredit(event.target.checked,selectedGun());return;}
     if(event.target.matches('[data-station-vehicle]')){payments.chooseVehicle(event.target.value);return;}
     if (event.target.matches('select[data-charge-card]')) { payments.chooseCard(event.target.value); return; }
@@ -504,6 +517,7 @@
       return;
     }
     if (control.dataset.mapInfo) return stationSheet.open(control.dataset.mapInfo,control);
+    if (control.dataset.directions) return chooseStationNavigation(locations.find(s=>keyFor(s)===control.dataset.directions),tr);
     if (control.dataset.site !== undefined) {
       const site = locations[Number(control.dataset.site)];
       if (site) openStation(site);
@@ -580,10 +594,15 @@
       render();
     });
   function pollCatalog(){
-    if(document.hidden)return;
+    if(document.hidden || !AFEMobile.online())return;
     if((page==='station' && !payments.hasDispatch()) || (page==='wallet' && pendingPaymentReturn) || (page==='home' && (!sourceTime || Date.now()-Date.parse(sourceTime)>=30000)))void refreshSites();
   }
   setInterval(pollCatalog,8000);
+  window.addEventListener('afe-connectivity',()=>{
+    if(!AFEMobile.online())cancelPlugStart();
+    else if(!document.hidden){pollCatalog();if(page==='home' && account.active())void account.loadOrders();}
+    render();
+  });
   document.addEventListener('visibilitychange',()=>{
     if(document.hidden)cancelPlugStart();
     else {

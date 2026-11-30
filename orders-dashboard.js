@@ -52,7 +52,7 @@ function ordersDashboard({tr,esc,render,api,owner,getPage,sessionLocation,getPay
   }
   async function pollCurrent(){
     clearTimeout(timer);
-    if(!visible() || document.hidden)return;
+    if(!visible() || document.hidden || !AFEMobile.online())return;
     const version=++liveRevision,valid=()=>version===liveRevision && visible();
     let refreshHistory=false;
     try{
@@ -72,6 +72,10 @@ function ordersDashboard({tr,esc,render,api,owner,getPage,sessionLocation,getPay
         const value=getPayments().recentStatus(id) || await AFEApi.sessionStatus(grant.pass,true);
         if(!valid())return;
         if(value.attemptId!==id || !['country_code','party_id','location_id','evse_uid','connector_id'].every(k=>current.target?.[k]===value.target?.[k]))throw new Error();
+        if(driverSessionError(value)){
+          await getPayments().resume(grant,value);
+          if(!valid())return;
+        }
         if(['SETTLED','CANCELLED','REJECTED','CLOSED_UNCONFIRMED','AWAITING_CDR','PAYMENT_PENDING','PAYMENT_REQUIRED'].includes(value.wallet?.settlement) ||
            value.cancellation==='CANCELLED' || (value.session?.state==='MATCHED' && ['COMPLETED','INVALID'].includes(value.session.status))){
           current=null;live=null;refreshHistory=true;
@@ -85,11 +89,16 @@ function ordersDashboard({tr,esc,render,api,owner,getPage,sessionLocation,getPay
     finally{
       if(valid()){
         if(!more && (refreshHistory || (!current && rows.some(o=>['IN_PROGRESS','AWAITING_CDR','PAYMENT_PENDING'].includes(o.status)))))void load(range,true);else render();
-        if(!document.hidden)timer=setTimeout(pollCurrent,current?3500:15000);
+        if(!document.hidden && AFEMobile.online())timer=setTimeout(pollCurrent,current?3500:15000);
       }
     }
   }
   document.addEventListener('visibilitychange',()=>{if(visible()){if(document.hidden){++liveRevision;clearTimeout(timer);}else void pollCurrent();}});
+  window.addEventListener('afe-connectivity',()=>{
+    if(!visible())return;
+    ++liveRevision;clearTimeout(timer);
+    if(AFEMobile.online() && !document.hidden){void pollCurrent();void load(range,true);}
+  });
   const facts=o=>'<dl class="order-facts"><div><dt>'+tr('Energy delivered','充入电量')+'</dt><dd>'+energy(o.energyKwh)+'</dd></div><div><dt>'+
     tr('Amount charged','实际扣费')+'</dt><dd>'+money(o.paidCents)+'</dd></div></dl>';
   function historyRow(o){
@@ -107,9 +116,8 @@ function ordersDashboard({tr,esc,render,api,owner,getPage,sessionLocation,getPay
   function syncOrderMeter(root){
     const meters=root.querySelector('[data-order-energy]');if(!meters || !current)return;
     const kwh=live?.meter?.kwh??current.energyKwh,price=root.querySelector('[data-order-estimate]');
-    const text=kwh>0?energy(kwh):'—',amount=kwh>0?money(live?.estimate):'—';
-    if(meters.textContent!==text)meters.textContent=text;
-    if(price.textContent!==amount)price.textContent=amount;
+    updateChargeNumber(meters,kwh>0?energy(kwh):null,tr('Waiting for energy reading','正在等候电量读数'));
+    updateChargeNumber(price,kwh>0 && Number.isSafeInteger(live?.estimate)?money(live.estimate):null,tr('Waiting for cost','正在等候费用'));
   }
   function screen(){
     const filter='<div role="group" class="order-ranges" aria-label="'+tr('Date range','时间范围')+'">'+ranges.map(([key,en,zh])=>
@@ -137,6 +145,10 @@ function ordersDashboard({tr,esc,render,api,owner,getPage,sessionLocation,getPay
       '<p>'+tr('Paid from test credit','试充额度抵扣')+' '+money(detail.fundedCents)+'</p>':'')+
       (detail.shortfallCents || detail.outstandingCents?'<p>'+tr('Outstanding balance','本单待补金额')+' '+money(detail.shortfallCents || detail.outstandingCents)+'</p>':'')+
       (detail.operatorReviewCents?'<p>'+tr('Pending operator review','待运营核对差额')+' '+money(detail.operatorReviewCents)+'</p>':'')+
+      (detail.session_error?'<p class="order-incident">'+tr('Charging was interrupted at the charger.','桩端异常断开，充电已中断。')+'</p>':'')+
+      (detail.stopCondition?'<p>'+tr('Automatic stop target','自动停充目标')+' · '+
+        driverStopTargetLabel(detail.stopCondition)+
+        (detail.limitStop?' · '+tr('Stop requested at target','达到目标后已请求停充'):'')+'</p>':'')+
       (detail.lowBalanceStop?'<p>'+tr('Low-balance stop requested','已请求低余额停充')+'</p>':'')+
-      (detail.preauthAmount?'<p>'+tr('Card preauthorisation','银行卡预授权')+' R '+esc(detail.preauthAmount)+'</p>':'')+'</section>'};
+      (detail.preauthAmount?'<p>'+tr('Card preauthorisation','银行卡预授权')+' R '+esc(detail.preauthAmount)+'</p>':'')+invoiceAction(detail,tr,esc)+'</section>'};
 }

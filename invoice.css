@@ -1,0 +1,27 @@
+.invoice-file { margin:0; padding:28px 14px; background:#eff2ee; }
+.tax-paper,.invoice-tools { box-sizing:border-box; width:100%; max-width:760px; margin-inline:auto; }
+.tax-paper { padding:clamp(18px,5vw,48px); background:#fff; color:#182821; border:1px solid #d9e1dc; box-shadow:0 8px 24px #1833260a; font:15px/1.5 system-ui,sans-serif; border-radius:12px; overflow-wrap:anywhere; }
+.tax-paper * { box-sizing:border-box; }
+.tax-paper h1,.tax-paper h2,.tax-paper h3,.tax-paper p,.tax-paper dl,.tax-paper dd { margin:0; color:inherit; }
+.tax-heading { display:flex; justify-content:space-between; align-items:flex-start; gap:12px; padding-bottom:20px; border-bottom:3px solid #19583f; }
+.tax-brand { color:#19583f; font-size:1rem; }.tax-paper h1 { margin-top:8px; font-size:clamp(28px,5vw,44px); line-height:1.12; font-weight:700; letter-spacing:-.035em; }
+.tax-copy { color:#50675a; border:1px solid #a6b7ac; padding:4px 9px; border-radius:4px; font-size:11px; letter-spacing:.08em; }
+.tax-identity,.tax-parties { display:grid; grid-template-columns:1.3fr 1fr; gap:18px; margin:20px 0; }
+.tax-paper small,.tax-paper dt,.tax-paper h2 { color:#53685b; }.tax-paper h2,.tax-identity small { display:block; font-weight:600; font-size:12px; margin-bottom:5px; }
+.tax-identity b { font-size:13px; }.tax-identity > div:first-child b { font-family:ui-monospace,monospace; }
+.tax-parties p { margin-top:4px; }.tax-parties section:only-child { grid-column:1/-1; }
+.tax-supply { border-top:1px solid #d9e1dc; padding-top:16px; }.tax-paper h3 { font-size:17px; }
+.tax-supply dl { display:flex; gap:24px; flex-wrap:wrap; margin:8px 0 18px; }.tax-supply dt { font-size:12px; }
+.tax-paper table { width:100%; border-collapse:collapse; font-variant-numeric:tabular-nums; }.tax-paper th,.tax-paper td { text-align:right; padding:9px 6px; border-bottom:1px solid #cbd7ce; vertical-align:top; }
+.tax-paper th:first-child,.tax-paper td:first-child { text-align:left; }.tax-paper th { color:#405949; font-size:12px; background:#eff4f0; }
+.tax-paper .tax-totals { width:min(100%,320px); margin:20px 0 0 auto; }.tax-totals > div { display:flex; justify-content:space-between; gap:10px; padding:4px 0; }.tax-totals dd { font-variant-numeric:tabular-nums; font-weight:600; }
+.tax-paper .tax-total { margin-top:8px; padding-top:10px; border-top:2px solid #19583f; font-size:20px; }.tax-total dt,.tax-total dd { color:#19583f; font-weight:700; }
+.invoice-tools { display:flex; flex-wrap:wrap; gap:6px; margin-bottom:14px; }.invoice-tools button { min-height:44px; border:1px solid #c2d1c7; color:#184c35; border-radius:9px; background:#fff; padding:7px 12px; font:600 14px system-ui,sans-serif; }
+.invoice-unavailable small { display:block; margin:6px 0; color:var(--muted); }.acct-form:not(:has([name="vatVendor"]:checked)) .invoice-vat-input { display:none; }
+@media(max-width:480px) { .tax-paper { font-size:13px; }.tax-identity,.tax-parties { grid-template-columns:1fr; gap:10px; }.tax-supply dl { gap:8px 16px; } }
+@page { size:A4; margin:16mm; }
+@media print {
+  html:has(.tax-paper),body:has(.tax-paper),body:has(.tax-paper) .appview,body:has(.tax-paper) .app-root,body:has(.tax-paper) .app-main { display:block!important; position:static!important; width:auto!important; max-width:none!important; height:auto!important; min-height:0!important; overflow:visible!important; margin:0!important; padding:0!important; background:white!important; box-shadow:none!important; }
+  body:has(.tax-paper) .app-header,body:has(.tax-paper) #driver-navigation,body:has(.tax-paper) #station-action,body:has(.tax-paper) #connection-banner,body:has(.tax-paper) aside,.invoice-tools,body:has(.tax-paper) .app-main > :not(.tax-paper) { display:none!important; }
+  .tax-paper { width:100%; max-width:none; border:0; border-radius:0; box-shadow:none; padding:4mm; font-size:11pt; print-color-adjust:exact; -webkit-print-color-adjust:exact; }.tax-paper h1 { font-size:32pt; }.tax-heading,.tax-parties,.tax-supply,.tax-totals,.tax-paper tr { break-inside:avoid; }
+}

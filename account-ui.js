@@ -1,8 +1,9 @@
 'use strict';
 
 function driverAccount({root,tr,esc,navigate,render,getPage,getPayments,getChargeConnector,sessionLocation}) {
-  const protectedPages=new Set(['profile','profile-edit','vehicles','vehicle-new','security','email-verify','password','delete','settings','wallet','wallet-refunds','orders','order-info','history-detail','notifications']);
-  const publicPages=new Set(['login','register','forgot','reset']);
+  const protectedPages=new Set(['profile','profile-edit','vehicles','vehicle-new','security','email-verify','password','delete','settings','wallet','wallet-refunds','orders','order-info','history-detail','invoice','notifications']);
+  const publicPages=new Set(['login','register','forgot','reset','information-officer']);
+  let exporting=false,openOrder=null,detailRequest=0;
   let profile=null,orders=[],ordersState='',willVisit='',emailHint='',notice='',working=false,ordersLoad=0;
   let wallet=null,walletState='',walletRequest=0;
   const money=cents=>'R'+(cents/100).toFixed(2);
@@ -26,7 +27,7 @@ function driverAccount({root,tr,esc,navigate,render,getPage,getPayments,getCharg
     resetCode=code;url.hash='';history.replaceState(null,'',url.pathname+url.search);navigate('reset',false);
   });
   const requested=entry.searchParams.get('account');
-  let initial=resetCode?'reset':['delete','login','wallet','register','forgot'].includes(requested)?requested:null;
+  let initial=resetCode?'reset':['delete','login','wallet','register','forgot','information-officer'].includes(requested)?requested:null;
   const cardReturnKey='afe.card-link.connector.'+AFE_BASE_URL;
   const topupReturnKey='afe.topup.connector.'+AFE_BASE_URL;
   const cardLinkReturn=requested==='wallet' && entry.searchParams.has('card_link');
@@ -39,6 +40,14 @@ function driverAccount({root,tr,esc,navigate,render,getPage,getPayments,getCharg
   }
   if(requested){entry.searchParams.delete('account');history.replaceState(null,'',entry.pathname+entry.search+entry.hash);}
   const api=(path,method,body)=>AFEApi.account(path,method,body);
+  const invoices=driverInvoices({tr,esc,api,owner:()=>profile?.user.uid,getPage,navigate,render});
+  root.addEventListener('change',e=>{
+    const input=e.target;
+    if(input.name!=='vatVendor' || input.form?.dataset.accountForm!=='invoice-recipient')return;
+    const vat=input.form.elements.vat;
+    vat.required=input.checked;vat.disabled=!input.checked;
+    if(!input.checked)vat.value='';
+  });
   const dashboard=ordersDashboard({tr,esc,render,api,owner:()=>profile?.user.uid,getPage,sessionLocation,getPayments});
   let returnHandled=false;
   function checkoutContext(){
@@ -167,7 +176,7 @@ function driverAccount({root,tr,esc,navigate,render,getPage,getPayments,getCharg
     message.textContent=text;document.body.append(message);setTimeout(()=>message.remove(),6500);
   }
   async function loadNotifications(){
-    const uid=profile?.user?.uid;if(!uid || notifying || document.hidden)return;
+    const uid=profile?.user?.uid;if(!uid || notifying || document.hidden || !AFEMobile.online())return;
     notifying=true;
     try{
       const {notifications:items}=await api('/me/notifications');
@@ -188,7 +197,57 @@ function driverAccount({root,tr,esc,navigate,render,getPage,getPayments,getCharg
   }
   setInterval(loadNotifications,12000);
   document.addEventListener('visibilitychange',()=>{if(!document.hidden)void loadNotifications();});
-  window.addEventListener('afe-charge-update',()=>void loadNotifications());
+  window.addEventListener('afe-connectivity',()=>{if(AFEMobile.online())void loadNotifications();});
+  let resuming=false;
+  window.addEventListener('afe-app-resume',async ()=>{
+    const uid=profile?.user.uid;
+    if(resuming || !uid || !AFEMobile.online())return;
+    resuming=true;
+    try{
+      const fresh=await api('/me');
+      if(profile?.user.uid!==uid || fresh.user?.uid!==uid)return;
+      profile=fresh;
+      const ref=returnContexts(topupReturnKey).at(-1)?.reference;
+      if(ref)await reconcileReturn(ref);else await loadWallet();
+      if(profile?.user.uid===uid){void getPayments().checkStatus();render();}
+    }catch{}finally{resuming=false;}
+  });
+  window.addEventListener('afe-charge-update',()=>{
+    void loadNotifications();
+    if(getPage()==='order-info')void loadOrderDetail();
+  });
+  async function loadOrderDetail(){
+    const id=getPayments().orderId(),owner=profile?.user.uid,ticket=++detailRequest;
+    if(!id || !owner)return;
+    try{
+      const {order}=await api('/me/orders/'+encodeURIComponent(id));
+      if(ticket!==detailRequest || profile?.user.uid!==owner || id!==getPayments().orderId() || order?.id!==id)return;
+      openOrder={owner,order};
+      if(getPage()==='order-info')render();
+    }catch{
+      if(ticket===detailRequest && profile?.user.uid===owner && getPage()==='order-info')await loadOrders();
+    }
+  }
+  async function exportData(){
+    if(exporting || !profile)return;
+    const owner=profile.user.uid;
+    exporting=true;render();
+    try{
+      const {data}=await api('/me/data-export');
+      if(owner!==profile?.user.uid || getPage()!=='settings')return;
+      if(data?.profile?.uid!==owner || data.formatVersion!==1)throw new Error('Invalid export');
+      const name='AFE-Charge-Data-'+new Date().toISOString().slice(0,10)+'-'+crypto.randomUUID().slice(0,8)+'.json';
+      const json=JSON.stringify(data,null,2);
+      if(AFEMobile.native && await AFEMobile.shareFile(name,json,tr('My AFE Charge data','我的 AFE Charge 数据')))return;
+      const url=URL.createObjectURL(new Blob([json],{type:'application/json;charset=utf-8'}));
+      const download=document.createElement('a');download.href=url;download.download=name;
+      document.body.append(download);download.click();download.remove();setTimeout(()=>URL.revokeObjectURL(url),60000);
+      announce(tr('Your JSON download is ready.','你的 JSON 数据文件已准备好。'));
+    }catch(e){
+      if(owner===profile?.user.uid && getPage()==='settings' && e.name!=='AbortError')
+        announce(tr('Could not export your data. Please try again.','导出未完成，请重试。'),true);
+    }finally{exporting=false;if(getPage()==='settings')render();}
+  }
   async function refresh(){profile=await api('/me');void loadNotifications();return profile;}
   async function loadOrders(){
     const n=++ordersLoad;ordersState='loading';render();
@@ -255,7 +314,7 @@ function driverAccount({root,tr,esc,navigate,render,getPage,getPayments,getCharg
     try{dest=new URL(url);}catch{}
     const local=location.hostname==='127.0.0.1' && dest?.origin===location.origin && dest.pathname==='/local/topup';
     if((!local && dest?.origin!=='https://secure.peachpayments.com') || dest.username || dest.password || dest.hash)throw new ChargeApiError(502,'INVALID_CHECKOUT_URL');
-    location.assign(dest.href);
+    return AFEMobile.checkout(dest.href);
   }
   async function checkMail(){
     const request=++statusRequest;
@@ -267,13 +326,15 @@ function driverAccount({root,tr,esc,navigate,render,getPage,getPayments,getCharg
     if(request===statusRequest && ['register','email-verify','forgot'].includes(getPage()))render();
   }
   function enter(page){
+    if(page!=='invoice')invoices.leave();
     notice='';
     clearTimeout(resendTimer);
     if(page==='orders' && profile)dashboard.enter();else dashboard.leave();
     if(['wallet','station'].includes(page) && profile)void loadWallet();
     if(page==='wallet-refunds' && profile)refunds.enter();
     if(page==='notifications' && profile)void loadNotifications();
-    if(['order-info','home'].includes(page) && profile)void loadOrders();
+    if(page==='home' && profile)void loadOrders();
+    if(page==='order-info' && profile)void loadOrderDetail();
     if(['register','email-verify','forgot'].includes(page))void checkMail();
   }
   function purposeForPage(){
@@ -382,8 +443,10 @@ function driverAccount({root,tr,esc,navigate,render,getPage,getPayments,getCharg
   }
   function screen(page){
     if(page==='account-loading')return card('<p role="status">'+tr('Checking your sign-in…','正在验证登录状态…')+'</p>');
+    if(page==='information-officer')return officerPage();
     if(publicPages.has(page))return authScreen(page);
     if(!profile)return '';
+    if(page==='invoice')return invoices.screen();
     const {user,vehicles,cards}=profile;
     if(page==='profile'){
       const name=user.name || user.email.split('@')[0];
@@ -414,7 +477,10 @@ function driverAccount({root,tr,esc,navigate,render,getPage,getPayments,getCharg
     if(page==='security')return toProfile+title(tr('Account security','账户安全'))+card((user.emailVerifiedAt?
       '<p>'+tr('Email verified','邮箱已验证')+'</p>':button('email-verify','Verify my email','验证我的邮箱'))+button('password','Change password','修改密码')+
       '<div class="acct-danger">'+button('delete','Delete account','注销账户')+'</div>');
-    if(page==='settings')return toProfile+title(tr('Settings and legal','设置与法律信息'))+card('<div class="acct-legal">'+
+    if(page==='settings')return toProfile+title(tr('Settings and legal','设置与法律信息'))+card(
+      '<button type="button" class="acct-row" data-account="export-data"'+(exporting?' disabled aria-busy="true"':'')+'>'+
+      (exporting?tr('Preparing your data…','正在准备数据…'):tr('Export my data (JSON)','导出我的数据（JSON）'))+'</button>'+
+      button('information-officer','Contact / complaints · Information Officer','联系我们／投诉（Information Officer）')+feedback()+'<div class="acct-legal">'+
       legal('privacy','Privacy Policy','隐私政策')+legal('terms','Terms of Service','服务条款')+
       legal('deletion','Account and data deletion','账户与数据删除说明')+'</div>'+button('delete','Delete account','注销账户'));
     if(page==='password')return back('security',tr('Account security','账户安全'))+title(tr('Change password','修改密码'))+
@@ -434,21 +500,42 @@ function driverAccount({root,tr,esc,navigate,render,getPage,getPayments,getCharg
       '<p>'+tr('No linked cards.','尚未绑定银行卡。')+'</p>')+
       cardBinding())+(getPayments().hasOrder()?getPayments().card(null):'');
     if(page==='order-info'){
-      const target=getPayments().target(),order=orders.find(o=>o.id===getPayments().orderId());
+      const id=getPayments().orderId(),target=getPayments().target();
+      const order=openOrder?.owner===profile?.user.uid && openOrder?.order.id===id?openOrder.order:orders.find(o=>o.id===id);
+      const live=getPayments().settlementView(id),incident=order?.session_error===true || live?.session_error===true;
+      const finalEnergy=Number.isSafeInteger(order?.costCents)?order.energyKwh:Number.isSafeInteger(live?.costCents)?live.energyKwh:null;
+      const readings=[order?.energyKwh,live?.energyKwh].filter(n=>Number.isFinite(n) && n>=0);
+      const energy=finalEnergy??(readings.length?Math.max(...readings):null),cost=order?.costCents??live?.costCents;
+      const stop=order?.stopCondition??live?.stopCondition;
       const vehicle=vehicles.find(v=>v.id===order?.vehicleId);
       const funding=order?.useTestCredit?tr('Station test credit','本站试充额度'):order?.funding==='card'?tr('Bank card','银行卡'):order?.funding==='wallet'?tr('Wallet','钱包'):'';
-      return back('station',tr('Return to charge','返回本次充电'))+title(tr('This charging order','本次充电订单'))+card('<h2>'+esc(sessionLocation(target))+'</h2>'+
+      return back('station',tr('Return to charge','返回本次充电'))+title(incident?tr('Charging settlement','充电结算账单'):tr('This charging order','本次充电订单'))+card('<h2>'+esc(sessionLocation(target))+'</h2>'+
+        (incident?'<p class="order-incident">'+tr('Charging was interrupted at the charger.','桩端异常断开，充电已中断。')+'</p>':'')+
         (order?'<p>'+esc(new Date(order.createdAt).toLocaleString())+'</p>'+[vehicle?.nickname,funding].filter(Boolean).map(v=>'<p>'+esc(v)+'</p>').join(''):
         '<p>'+tr('Retrieving order details…','正在读取订单资料…')+'</p>')+
         (order?.endedAt?'<p>'+tr('Charging ended','充电已结束')+' · '+esc(new Date(order.endedAt).toLocaleString(tr('en-ZA','zh-CN'),{timeZone:'Africa/Johannesburg'}))+'</p>':'')+
-        (Number.isFinite(order?.energyKwh)?'<p>'+tr('Energy delivered','已充电量')+' <strong>'+esc(String(order.energyKwh))+' kWh</strong></p>':'')+
-        (Number.isSafeInteger(order?.costCents)?'<p>'+tr('Final cost','最终费用')+' <strong>'+money(order.costCents)+'</strong></p>':order?.settlement==='AWAITING_CDR'?'<p>'+tr('Waiting for the final bill.','正在等待桩端最终账单。')+'</p>':'')+
+        (Number.isFinite(energy)?'<p>'+tr('Energy delivered','已充电量')+' <strong>'+esc(String(energy))+' kWh</strong></p>':'')+
+        (Number.isSafeInteger(cost)?'<p>'+tr('Final cost','最终费用')+' <strong>'+money(cost)+'</strong></p>':
+          incident || order?.settlement==='AWAITING_CDR'?'<p>'+tr('Waiting for the final bill.','正在等待桩端最终账单。')+'</p>':'')+
+        (stop?'<p>'+tr('Automatic stop target','自动停充目标')+' · '+driverStopTargetLabel(stop)+
+          (order?.limitStop?' · '+tr('Stop requested at target','达到目标后已请求停充'):'')+'</p>':'')+
         (Number.isSafeInteger(order?.fundedCents)?'<p>'+tr('Paid from station test credit','本站试充额度抵扣')+' '+money(order.fundedCents)+'</p>':'')+
+        (order?invoiceAction(order,tr,esc):'')+
         (target?.location_id==='ZA41020001000001'?'<a class="text-action" href="tel:+27687259103">'+tr('Contact station','联系场站')+' · +27 68 725 9103</a>':'')+feedback());
     }
     if(page==='orders')return dashboard.screen()+feedback();
     if(page==='history-detail')return dashboard.detail() || back('orders',tr('Orders','订单'));
     return '';
+  }
+  function officerPage(){
+    return back(profile?'settings':'home',profile?tr('Settings','设置'):tr('Home','首页'))+
+      title(tr('Contact the Information Officer','联系我们／投诉'))+card('<h2>'+tr('Information Officer','信息官（Information Officer）')+'</h2>'+
+      '<p>'+tr('For privacy questions, data access or corrections, and complaints, email the AFE Charge Information Officer.',
+        '如需咨询隐私问题、申请查阅或更正个人信息，或提出投诉，请联系 AFE Charge 信息官。')+'</p>'+
+      '<p><a href="mailto:evan@afecharge.co.za" class="text-action">evan@afecharge.co.za</a></p>'+
+      '<p>AFE CHARGE PTY LTD<br>382 Rivonia Rd, Edenburg, Sandton, Johannesburg, 2196, South Africa</p>'+
+      '<a class="text-action" target="_blank" rel="noopener noreferrer" href="https://eservices.inforegulator.org.za/services.aspx">'+
+      tr('Lodge a complaint with the South African Information Regulator','向南非信息监管机构投诉')+'</a>');
   }
   function chargeControls(walletOnly=false){
     if(!profile)return button('login','Sign in to charge','登录后充电');
@@ -474,6 +561,7 @@ function driverAccount({root,tr,esc,navigate,render,getPage,getPayments,getCharg
     const f=event.target,op=f.dataset.accountForm;if(!op)return false;
     event.preventDefault();if(working)return true;
     const v=Object.fromEntries(new FormData(f)),btn=f.querySelector('[type="submit"]');
+    if(op==='invoice-recipient'){await invoices.submit(v);return true;}
     if(['register','reset','password'].includes(op)){
       if(v.password!==v.confirm){announce(describe({code:'PASSWORD_CONFIRM'}),true);return true;}
       if(v.password.length<8 || !/[a-z]/i.test(v.password) || !/\d/.test(v.password)){announce(pwHint(),true);return true;}
@@ -493,7 +581,7 @@ function driverAccount({root,tr,esc,navigate,render,getPage,getPayments,getCharg
         try {
           rememberCheckout(cardReturnKey,context,{flow:crypto.randomUUID()});
         } catch {}
-        location.assign(url.href);
+        await AFEMobile.checkout(url.href);
       }else if(op==='wallet-refund'){
         await refunds.submit(v.amount);
       }else if(op==='topup'){
@@ -557,7 +645,7 @@ function driverAccount({root,tr,esc,navigate,render,getPage,getPayments,getCharg
       sessionStorage.removeItem(key);
       if(invoice.status==='PENDING' && invoice.redirect_url){
         rememberCheckout(topupReturnKey,context,{flow:invoice.id,reference:invoice.id});
-        openTopup(invoice.redirect_url);
+        await openTopup(invoice.redirect_url);
       }
     }finally{await loadWallet();}
   }
@@ -567,6 +655,12 @@ function driverAccount({root,tr,esc,navigate,render,getPage,getPayments,getCharg
     await loadWallet();
   }
   async function act(op,id){
+    if(op==='export-data')return exportData();
+    if(op==='invoice-open')return invoices.open(id);
+    if(op==='invoice-back')return invoices.back();
+    if(op==='invoice-retry')return invoices.retry();
+    if(op==='invoice-print')return window.print();
+    if(op==='invoice-html')return invoices.save();
     if(op==='orders-range')return dashboard.load(id);
     if(op==='orders-more')return dashboard.loadMore();
     if(op==='history-order' && dashboard.select(id)){navigate('history-detail');return;}
@@ -579,7 +673,7 @@ function driverAccount({root,tr,esc,navigate,render,getPage,getPayments,getCharg
       if(op==='reload-wallet'){await loadWallet();return;}
       if(op==='reload-refunds'){await refunds.load();return;}
       if(op==='select-refund'){refunds.select(id);return;}
-      if(op==='continue-topup'){if(wallet?.pendingTopup?.redirect_url){rememberCheckout(topupReturnKey,checkoutContext(),{flow:wallet.pendingTopup.id,reference:wallet.pendingTopup.id});openTopup(wallet.pendingTopup.redirect_url);}return;}
+      if(op==='continue-topup'){if(wallet?.pendingTopup?.redirect_url){rememberCheckout(topupReturnKey,checkoutContext(),{flow:wallet.pendingTopup.id,reference:wallet.pendingTopup.id});await openTopup(wallet.pendingTopup.redirect_url);}return;}
       if(op==='check-topup'){
         try{await api('/me/wallet/top-ups/'+encodeURIComponent(id)+'/refresh','POST',{});}finally{await loadWallet();}
         return;

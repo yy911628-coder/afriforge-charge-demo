@@ -6,6 +6,34 @@ function productionPayments({tr, esc, pair, render, getAccount, getGun, onStatio
   const referenceFormat = /^[a-f0-9]{16}$/;
   const moneyFormat = /^(?:0|[1-9]\d{0,9})\.\d{2}$/;
   const targetFields = ['country_code','party_id','location_id','evse_uid','connector_id'];
+  const stopTargets=new Map([
+    ['R50',{kind:'amount',value:5000}],['R100',{kind:'amount',value:10000}],['R200',{kind:'amount',value:20000}],
+    ['10 kWh',{kind:'energy',value:10000}],['30 kWh',{kind:'energy',value:30000}],['60 kWh',{kind:'energy',value:60000}]
+  ]);
+  let draftKey='',draftTarget='';
+  function stopDraft(gun) {
+    const owner=getAccount().owner();
+    const next=owner && targetValid(gun)?'afe.stop-target.'+AFE_BASE_URL+'.'+JSON.stringify([owner,...targetFields.map(k=>gun[k])]):'';
+    if(next!==draftKey){
+      draftKey=next;draftTarget='';
+      try{const saved=next && sessionStorage.getItem(next);if(stopTargets.has(saved))draftTarget=saved;}catch{}
+    }
+    return draftTarget;
+  }
+  function saveStopDraft(value){
+    draftTarget=value;
+    try{if(draftKey){if(value)sessionStorage.setItem(draftKey,value);else sessionStorage.removeItem(draftKey);}}catch{}
+  }
+  function stopPicker(gun){
+    if(!targetValid(gun))return '';
+    const selected=stopDraft(gun);
+    const option=label=>'<option'+(label===selected?' selected':'')+'>'+label+'</option>';
+    return '<label class="stop-target">'+tr('Stop charging at','自动停充')+
+      '<select data-stop-target class="app-select"'+(busy || starting?' disabled':'')+'><option value="">'+tr('Full charge or manual stop','充满或手动停止')+
+      '</option><optgroup label="'+tr('Amount','按金额')+'">'+['R50','R100','R200'].map(option).join('')+
+      '</optgroup><optgroup label="'+tr('Energy','按电量')+'">'+['10 kWh','30 kWh','60 kWh'].map(option).join('')+'</optgroup></select></label>'+
+      (selected?'<small class="stop-target-note">'+tr('AFE requests a stop at the target meter reading. The final bill may be higher.','达到目标读数后请求停充。桩端响应期间仍可能产生电量和费用。')+'</small>':'');
+  }
   const targetValid = t => targetFields.every(k => typeof t?.[k] === 'string' && t[k].trim() && t[k].length <= 36);
   const validAmount = n => typeof n === 'string' && moneyFormat.test(n) && Number(n) > 0;
   const key = 'afe.production.payment.v2.' + AFE_BASE_URL;
@@ -15,7 +43,12 @@ function productionPayments({tr, esc, pair, render, getAccount, getGun, onStatio
   let current = null, capability = null, receipt = null, busy = false, error = '', checkingAccess = false;
   let capabilityError = '', signedReturnIntent = null, returnEvidence = null;
   const commands=productionCommands({tr,esc,pair,render,password,getOrder:()=>current,getPayment:()=>receipt,targetValid,acceptsStationStatus,sessionLocation,gunName,onStation,
-    toast:text=>getAccount().toastText(text),onSettled:()=>navigate('order-info'),onCancelled(){
+    toast:text=>getAccount().toastText(text),onSettled:()=>navigate('order-info'),
+    onSessionError(){
+      const owner=getAccount().owner();
+      if(!owner || !current || (current.incidentOwner===owner && current.incidentSeen))return;
+      current.incidentSeen=true;current.incidentOwner=owner;save();navigate('order-info');
+    },onCancelled(){
       const leave=onStation();
       commands.clear();current=null;receipt=null;error='';save();
       if(leave)navigate('home');else render();
@@ -135,6 +168,7 @@ function productionPayments({tr, esc, pair, render, getAccount, getGun, onStatio
     return url.href;
   }
   async function checkout(gun, vehicleId, confirmedAmount, saveCard, cardId) {
+    if(stopDraft(gun)){error='HOSTED_STOP_TARGET_UNAVAILABLE';render();return;}
     if (current || busy || !capability || !commands.permitsCheckout(gun) || !gun || gun.standard !== 'IEC_62196_T2_COMBO' ||
         !preview.usable(gun) || gun.vehicle_connection!=='CONNECTED' || !targetValid(gun)) return;
     if (capability.amount !== confirmedAmount) { error = 'PAYMENT_AMOUNT_CHANGED'; render(); return; }
@@ -160,7 +194,7 @@ function productionPayments({tr, esc, pair, render, getAccount, getGun, onStatio
       const startIntent={action:'start_after_pa',created:Date.now(),id:result.attemptId,reference:result.reference,amount:confirmedAmount,target};
       Object.assign(current,{id:result.attemptId,reference:result.reference,startIntent});
       if (!save()) throw new ChargeApiError(0,'PAYMENT_SESSION_STORAGE_UNAVAILABLE');
-      location.assign(url);
+      await AFEMobile.checkout(url);
     } catch (err) {
       error = errorCode(err);
     } finally { busy = false; render(); }
@@ -191,16 +225,21 @@ function productionPayments({tr, esc, pair, render, getAccount, getGun, onStatio
        !(acceptsStationStatus(gun) || (preview.usable(gun) && preview.connected(gun))) || gun.tariff?.status!=='verified')return;
     const target=Object.fromEntries(targetFields.map(k=>[k,gun[k]])),key='afe.intent.'+AFE_BASE_URL;
     const useTestCredit=funding==='wallet' && usingCredit(gun);
-    const choice=JSON.stringify([funding,target,vehicleId,cardId,useTestCredit]);
+    const limit=stopTargets.get(stopDraft(gun));
+    const choice=JSON.stringify([funding,target,vehicleId,cardId,useTestCredit,limit??null]);
     let intent;try{intent=JSON.parse(sessionStorage.getItem(key));}catch{}
     if(intent?.choice!==choice || !attemptFormat.test(intent.id)){intent={choice,id:crypto.randomUUID()};sessionStorage.setItem(key,JSON.stringify(intent));}
     busy=true;error='';render();
     try{
-      const grant=await AFEApi.account('/me/charge-intents','POST',{funding,cardId,target,vehicleId,requestId:intent.id,...(useTestCredit && {useTestCredit:true})});
+      const grant=await AFEApi.account('/me/charge-intents','POST',{funding,cardId,target,vehicleId,requestId:intent.id,
+        ...(limit && {stopCondition:limit}),...(useTestCredit && {useTestCredit:true})});
+      if(grant.stopCondition?.kind!==limit?.kind || grant.stopCondition?.value!==limit?.value)
+        throw new ChargeApiError(409,'STOP_CONDITION_NOT_CONFIRMED');
       if(grant.funding!==funding || !!grant.useTestCredit!==useTestCredit || !passFormat.test(grant.pass) || !attemptFormat.test(grant.attemptId) ||
         !targetFields.every(k=>grant.target?.[k]===target[k]))throw new ChargeApiError(502,'WALLET_ORDER_MISMATCH');
-      current={pass:grant.pass,id:grant.attemptId,target,funding,useTestCredit};
+      current={pass:grant.pass,id:grant.attemptId,target,funding,useTestCredit,...(limit && {stopCondition:limit})};
       if(!save()){current=null;throw new ChargeApiError(0,'PAYMENT_SESSION_STORAGE_UNAVAILABLE');}
+      saveStopDraft('');
       sessionStorage.removeItem(key);
       const checked=await commands.query();
       const liveGun=getGun();
@@ -294,6 +333,7 @@ function productionPayments({tr, esc, pair, render, getAccount, getGun, onStatio
     const cars=account.vehicles(),id=vehicle();
     if(!cars.length)return html+accountLink('station-vehicle',tr('Add your vehicle','添加本次充电车辆'));
     const car=cars.find(v=>v.id===id);
+    html+=stopPicker(gun);
     return html+'<details class="vehicle-choice"><summary>'+tr('Vehicle','车辆')+' · '+esc(car?.nickname || car?.plate || '')+'</summary><label class="acct-field">'+
       tr('Change vehicle','更换车辆')+'<select class="app-select" data-station-vehicle>'+cars.map(v=>'<option value="'+esc(v.id)+'"'+(v.id===id?' selected':'')+'>'+esc(v.nickname+' · '+v.plate)+'</option>').join('')+'</select></label></details>';
   }
@@ -439,21 +479,31 @@ function productionPayments({tr, esc, pair, render, getAccount, getGun, onStatio
     if (name === 'close-payment' && !busy && !commands.isBusy()) { commands.clear(); current = null; receipt = null; error = ''; save(); render(); }
   }
   window.addEventListener('pageshow', event => { if (event.persisted && current) void checkStatus(); });
-  async function resume(grant){
+  async function resume(grant,incident){
     if(commands.pendingRead())await commands.pendingRead();
     if(busy || commands.isBusy())return;
     if(!passFormat.test(grant.pass) || !attemptFormat.test(grant.attemptId) || !targetValid(grant.target))throw new ChargeApiError(502,'PAYMENT_ORDER_MISMATCH');
     if(current?.id===grant.attemptId && current.pass===grant.pass && targetFields.every(k=>current.target?.[k]===grant.target[k])){
+      if(incident && commands.acceptIncident(incident))return;
       if(!commands.recentStatus(current.id))await checkStatus();
       return;
     }
-    commands.clear();receipt=null;current={pass:grant.pass,id:grant.attemptId,target:grant.target,amount:grant.amount,...(['card','wallet'].includes(grant.funding) && {funding:grant.funding,useTestCredit:grant.useTestCredit===true})};
-    save();await checkStatus();
+    commands.clear();receipt=null;current={pass:grant.pass,id:grant.attemptId,target:grant.target,amount:grant.amount,...(grant.stopCondition && {stopCondition:grant.stopCondition}),
+      ...(['card','wallet'].includes(grant.funding) && {funding:grant.funding,useTestCredit:grant.useTestCredit===true})};
+    save();if(incident && commands.acceptIncident(incident))return;
+    await checkStatus();
   }
   return {card,resume,submitForm,action,chooseCard,loadCapability,loadCommands:commands.load,checkStatus,finishReturn,
     selectCredit(checked,gun){testCreditChoice=checked && eligibleCredit(gun)?getAccount().owner():'';error='';render();},
     resetCredit(){testCreditChoice='';},
-    fundingReady,selectionKey:()=>JSON.stringify([getAccount().owner(),vehicle(),fundingChoice,selectedCardId,testCreditChoice,current?.id]),
+    chooseStopTarget(value,gun){
+      if(current || busy || starting || !targetValid(gun) || value!=='' && !stopTargets.has(value))return;
+      stopDraft(gun);saveStopDraft(value);render();
+    },
+    settlementView:commands.settlementView,
+    incidentVisible:()=>!!current?.incidentSeen && !current.incidentDismissed && current.incidentOwner===getAccount().owner(),
+    dismissIncident(){if(current){current.incidentDismissed=true;save();render();}},
+    fundingReady,selectionKey:()=>JSON.stringify([getAccount().owner(),vehicle(),fundingChoice,selectedCardId,testCreditChoice,stopDraft(getGun()),current?.id]),
     acceptsStationStatus,footer,preview,vehicle,sessionScreen:commands.screen,syncScreen:commands.syncScreen,sessionFooter:commands.sessionFooter,hasDispatch:commands.hasStart,syncWaitView:commands.syncWaitView,
     chooseVehicle(id){selectedVehicle=id;render();},
     returned(result){syncPreference();fundingChoice=result.funding;selectedVehicle=result.vehicleId || '';if(result.funding==='card')selectedCardId=result.cardId || null;menuOpen=false;cardsOpen=false;rememberFunding();},
