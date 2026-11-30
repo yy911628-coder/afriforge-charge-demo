@@ -1,14 +1,19 @@
 'use strict';
 
 const endedReading=s=>s?.status==='COMPLETED' || s?.status==='INVALID';
+const isVehicleSoc=value=>Number.isFinite(value) && value>=0 && value<=100;
 function driverMeter(previous,sample){
   if(sample?.state!=='MATCHED' || typeof sample.id!=='string' || previous && previous.id!==sample.id)return previous;
-  const stale=Date.parse(sample.updatedAt)<Date.parse(previous?.updatedAt);
+  const sampleAt=Date.parse(sample.updatedAt),previousAt=Date.parse(previous?.updatedAt);
+  const stale=sampleAt<previousAt;
   const regresses=endedReading(previous) && !endedReading(sample) ||
     previous?.status==='ACTIVE' && ['PENDING','RESERVATION'].includes(sample.status);
   const next=(stale && !endedReading(sample)) || regresses?{...previous}:{...previous,...sample};
   if(previous?.updatedAt && !(Date.parse(next.updatedAt)>=Date.parse(previous.updatedAt)))next.updatedAt=previous.updatedAt;
-  if(next.soc==null && Number.isFinite(previous?.soc))next.soc=previous.soc;
+  const takeSoc=isVehicleSoc(sample.soc) && (!isVehicleSoc(previous?.soc) || !Number.isFinite(previousAt) || sampleAt>=previousAt);
+  const soc=takeSoc?sample.soc:previous?.soc;
+  if(isVehicleSoc(soc))next.soc=soc;
+  else delete next.soc;
   const values=[previous?.kwh,sample.kwh].filter(n=>Number.isFinite(n) && n>=0);
   if(values.length)next.kwh=Math.max(...values);
   const oldPower=previous?.power,newPower=sample.power;
@@ -299,10 +304,6 @@ function productionCommands({tr, esc, pair, render, password, getOrder, getPayme
     if (getOrder()===order && (!uncertain || (starting && error==='OCPI_DELIVERY_UNCERTAIN'))) void query();
     else if(getOrder()===order)pollSoon();
   }
-  function simulatedSoc() {
-    const begun=Date.parse(lastSession?.startedAt || data.start.requestedAt);
-    return Math.min(100,65+Math.floor(Math.max(0,Date.now()-begun)/10000));
-  }
   function durationText(began) {
     if(!isoTime(began))return '—';
     const sec=Math.max(0,Math.floor((Date.now()-Date.parse(began))/1000));
@@ -336,18 +337,18 @@ function productionCommands({tr, esc, pair, render, password, getOrder, getPayme
       write('[data-power-value]',valid?Number(power.kw.toFixed(1))+' kW':tr('Awaiting reading','等待读数'));
       write('[data-power-note]',valid?(power.source==='estimate'?tr('From meter readings · ','按电表差值 · '):'')+siteClock.format(at):tr('Waiting for charger telemetry','等待桩端功率或两笔电表读数'));
     }
-    const battery=displayRoot.querySelector('[data-charge-battery]');
-    if(battery){
-      const pct=battery.hasAttribute('data-demo-battery')?simulatedSoc():Math.round(lastSession.soc);
-      write('[data-battery-percent]',pct+'%');
-      if(battery.style.getPropertyValue('--soc')!==pct+'%')battery.style.setProperty('--soc',pct+'%');
-    }
   }
   function syncScreen(root){
     displayRoot=onStation()?root.querySelector('.session-view'):null;
     if(displayRoot && meterValues){
       updateChargeNumber(displayRoot.querySelector('[data-meter-kwh]'),meterValues.energy,tr('Waiting for energy reading','正在等候电量读数'));
       updateChargeNumber(displayRoot.querySelector('[data-meter-cost]'),meterValues.price,tr('Waiting for cost','正在等候费用'));
+      const battery=displayRoot.querySelector('[data-charge-battery]');
+      if(battery && isVehicleSoc(lastSession?.soc)){
+        const percent=lastSession.soc+'%';
+        write('[data-battery-percent]',percent);
+        if(battery.style.getPropertyValue('--soc')!==percent)battery.style.setProperty('--soc',percent);
+      }
       syncRefresh();updateClock();
     }
     const ticking=displayRoot && !document.hidden && !!displayRoot.querySelector('[data-charge-duration],[data-meter-time]');
@@ -415,16 +416,16 @@ function productionCommands({tr, esc, pair, render, password, getOrder, getPayme
     if(s?.status==='ACTIVE' && !ended){
       body+='<div class="session-live-details"><div><span data-power-label></span><strong data-power-value></strong><small data-power-note></small></div><div><span>'+tr('Elapsed time','充电时长')+'</span><strong data-charge-duration></strong></div></div>';
       if(s.kwh>0 && isoTime(s.updatedAt))body+='<p class="session-sample" data-meter-time></p>';
-      const measured=Number.isFinite(s.soc) && s.soc>=0 && s.soc<=100;
-      const demo=!measured && s.kwh>0 && getOrder()?.useTestCredit===true;
-      if(measured || demo){
-        const battery='<div class="session-soc"><div class="session-battery" aria-hidden="true"><i data-charge-battery '+(demo?'data-demo-battery':'')+'></i></div><div><span>'+
-          (demo?tr('Simulated battery level','模拟电量'):tr('Vehicle battery','车辆电量'))+'</span><strong data-battery-percent></strong></div></div>';
-        body+=demo?'<details class="session-demo"><summary>'+tr('Show demo SOC','查看演示 SOC')+'</summary>'+battery+'</details>':battery;
-      }
     }
-    if(!closed && !failed && !ended && !haveReading && !Number.isFinite(s?.soc)){
-      body+='<div class="session-soc"><div><span>'+tr('Vehicle battery','车辆电量')+'</span><b class="meter-skeleton" role="img" aria-label="'+tr('Waiting for battery level','正在等候车辆电量')+'"></b></div></div>';
+    if(!closed && !failed && !ended){
+      const label='<span>'+tr('Vehicle battery (SOC)','车辆电量（SOC）')+'</span>';
+      if(isVehicleSoc(s?.soc)){
+        body+='<div class="session-soc"><div class="session-battery" aria-hidden="true"><i data-charge-battery></i></div><div>'+label+
+          '<strong data-battery-percent></strong><small>'+tr('Last reported by the charger','桩端最近上报')+'</small></div></div>';
+      }else{
+        body+='<div class="session-soc"><div>'+label+(haveReading?'':'<b class="meter-skeleton" aria-hidden="true"></b>')+
+          '<small>'+tr('Waiting for the charger to report the vehicle battery level','等待桩端上报车辆电量')+'</small></div></div>';
+      }
     }
     if(w.shortfallCents>0)body+='<p>'+tr('Outstanding balance','本单待补金额')+' '+amount(w.shortfallCents)+'</p>';
     if(w.operatorReviewCents>0)body+='<p>'+tr('Pending operator review','待运营核对差额')+' '+amount(w.operatorReviewCents)+'</p>';
