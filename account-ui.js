@@ -269,7 +269,7 @@ function driverAccount({root,tr,esc,navigate,render,getPage,getPayments,getCharg
         !Array.isArray(value.entries))throw new Error('Invalid wallet');
       wallet=value;walletState='ready';
     }catch{if(n===walletRequest){wallet=null;walletState='error';}}
-    finally{if(n===walletRequest && ['wallet','station'].includes(getPage()))render();}
+    finally{if(n===walletRequest && ['home','wallet','station'].includes(getPage()))render();}
   }
   function walletPanel(){
     if(!wallet)return card('<h2>'+tr('Available balance','可用余额')+'</h2>'+(walletState==='error'?
@@ -330,7 +330,7 @@ function driverAccount({root,tr,esc,navigate,render,getPage,getPayments,getCharg
     notice='';
     clearTimeout(resendTimer);
     if(page==='orders' && profile)dashboard.enter();else dashboard.leave();
-    if(['wallet','station'].includes(page) && profile)void loadWallet();
+    if(['home','wallet','station'].includes(page) && profile)void loadWallet();
     if(page==='wallet-refunds' && profile)refunds.enter();
     if(page==='notifications' && profile)void loadNotifications();
     if(page==='home' && profile)void loadOrders();
@@ -710,6 +710,11 @@ function driverAccount({root,tr,esc,navigate,render,getPage,getPayments,getCharg
     if(next==='login' && profile)next='profile';
     return target(next);
   }
-  return {screen,target,enter,start,submit,act,cardBinding,takeCheckoutReturn,reconcileReturn,loadOrders,ongoingOrder,toastText,dashboardCurrent:dashboard.current,syncOrderMeter:dashboard.syncOrderMeter,savedCards:()=>profile?.cards || [],vehicles:()=>profile?.vehicles || [],owner:()=>profile?.user.uid || '',chargeControls,wallet:()=>wallet,loadWallet,active:()=>!!profile,hasVehicles:()=>!!profile?.vehicles?.length,
+  function homeSummary(){
+    if(!profile?.user.uid)return {};
+    const last=orders[0];
+    return {signedIn:true,name:profile.user.name,balance:wallet?.balanceCents,recent:last && sessionLocation(last.target),ordersReady:ordersState==='ready'};
+  }
+  return {screen,target,enter,start,submit,act,cardBinding,takeCheckoutReturn,reconcileReturn,loadOrders,ongoingOrder,toastText,dashboardCurrent:dashboard.current,syncOrderMeter:dashboard.syncOrderMeter,savedCards:()=>profile?.cards || [],vehicles:()=>profile?.vehicles || [],owner:()=>profile?.user.uid || '',chargeControls,wallet:()=>wallet,loadWallet,homeSummary,active:()=>!!profile,hasVehicles:()=>!!profile?.vehicles?.length,
     handles:page=>page==='account-loading'||protectedPages.has(page)||publicPages.has(page)};
 }

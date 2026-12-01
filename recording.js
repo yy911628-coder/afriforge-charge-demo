@@ -373,7 +373,8 @@
     if (page === 'home') {
       const order=homeOrder();
       return driverHome({tr,esc,locations,site:selectedSite(),loading,catalogError,configured:!!AFE_BASE_URL,sourceTime,
-        returnOrder:order ? {id:order.id,gun:gunName(order.target)} : null,plugged:pluggedOptions(selectedSite()).map(gunName)});
+        driver:account.homeSummary(),returnOrder:order ? {id:order.id,gun:gunName(order.target),location:sessionLocation(order.target)} : null,
+        plugged:pluggedOptions(selectedSite()).map(gunName)});
     }
     if (page === 'report') return reportDetail();
     if (page === 'station') return stationDetail();
@@ -407,14 +408,14 @@
       const scroll = samePage ? root.scrollTop : 0;
       const openPanels = samePage ? Array.from(root.querySelectorAll('details'), item => item.open) : [];
       if (renderedPage === 'scan') driverStopCamera();
-      root.innerHTML = content;
+      if(!(samePage && page==='home' && updateHomeAroundMap(root,content)))root.innerHTML = content;
       root.querySelectorAll('details').forEach((item,i) => { if (openPanels[i]) item.open = true; });
       root.scrollTop = scroll;
       lastContent = content; renderedPage = page;
     }
     payments.syncScreen(root);
     if(page==='orders')account.syncOrderMeter(root);
-    syncDriverMap(root,tr,locations,stationSheet.open);
+    syncHomeMap(root,tr,locations,stationSheet.open);
     stationSheet.update();
     const walletTab=page==='wallet' || page==='wallet-refunds';
     const nav = driverNav(tr,walletTab?'wallet':['history-detail','order-info','invoice'].includes(page)?'orders':account.handles(page) && page!=='orders'?'profile':page);
@@ -438,6 +439,7 @@
     if(next==='wallet' && account.active() && restoreCheckout())return;
     if (next !== page && push) history.pushState({afeView:next,stationKey,connectorKey},'');
     const changed=page!==next;
+    if(changed && page==='home')resetHomeView();
     if(changed)launchAtStation=false;
     if(changed && page==='scan'){scanIssue=null;pendingScan=null;}
     if(changed)checkedGun='';
@@ -524,6 +526,8 @@
       return;
     }
     switch (control.dataset.act) {
+      case 'home-map-mode': homeMapInteractive=!homeMapInteractive;render();root.querySelector('[data-act="home-map-mode"]')?.focus({preventScroll:true});return;
+      case 'home-distance': return requestHomeDistance(render);
       case 'return-charge': return void returnToCharge(control.dataset.id);
       case 'rescan-closed':
         if(payments.releaseClosed())navigate('scan');
@@ -580,6 +584,7 @@
       await sitesReady;
       if(restoreCheckout())return;
     }
+    if(page==='home' && next==='home' && account.active())void account.loadWallet();
     if(page==='home' || page==='account-loading') navigate(next,false);
     else if (page==='station' && account.active()) { render(); void account.loadWallet(); }
   });

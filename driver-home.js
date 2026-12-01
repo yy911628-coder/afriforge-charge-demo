@@ -125,7 +125,7 @@ function syncDriverMap(root,tr,sites,onSelect){
   const map=L.map(host,{zoomControl:false,attributionControl:false,scrollWheelZoom:false,
     touchZoom:'center',doubleClickZoom:'center',minZoom:2,maxZoom:19});
   const lat=Number(host.dataset.lat),lon=Number(host.dataset.lon),pin=host.dataset.pin==='yes';
-  map.setView([lat,lon],pin?16:14);
+  map.setView([lat,lon],Number(host.dataset.zoom) || (pin?16:14));
   const bounds=L.latLngBounds(rivoniaBounds);
   map.createPane('regionalBase').style.zIndex='190';
   L.imageOverlay('./rivonia-map.png',bounds,{pane:'regionalBase',interactive:false,alt:''}).addTo(map);
@@ -186,87 +186,191 @@ function syncDriverMap(root,tr,sites,onSelect){
   update();
 }
 
-function driverHome({tr, esc, locations, site, loading, catalogError, configured, sourceTime, returnOrder, plugged=[]}) {
-  const selected = site || locations[0];
-  const feedReady = !!sourceTime && !catalogError && configured;
-  const reportOnly = !selected && !feedReady;
-  const title = tr('Find a charger', '找充电站');
-  const refresh = tr('Refresh station status', '刷新场站状态');
+let homeMapInteractive=false;
+let homePosition=null;
+let homeLocationState='idle';
+let homeLocationRequest=0;
 
-  const mapSite = stationCoordinates(selected) ? selected : locations.find(item=>stationCoordinates(item)) || selected;
-  const point = stationCoordinates(mapSite);
-  const located = !!point;
-  const rivonia = !mapSite || [mapSite.name, mapSite.address].some(value => /\b382\s+rivonia\b/i.test(value || ''));
-  let mapLink = '';
-  let mapContent = '';
-  if (located || rivonia) {
-    const [lat,lon] = point || rivoniaCenter;
-    const zoom = located ? 16 : 14;
-    if(!located)mapLink='https://www.openstreetmap.org/#map=' + zoom + '/' + lat + '/' + lon;
-    if (window.L && Math.abs(lat) <= 85.05) {
-      mapContent='<div class="driver-live-map" role="region" aria-label="'+tr('Street map','街道地图')+'" data-driver-map="'+
-        [lat,lon,zoom,tr('en','zh')].join('/')+'" data-lat="'+lat+'" data-lon="'+lon+'" data-pin="'+(located?'yes':'no')+'"></div>'+
-        '<span class="driver-map-status" data-map-status role="status" hidden></span>';
-    }
-  }
-  const area = located
-    ? mapSite.city || mapSite.name || tr('Station location','场站位置')
-    : rivonia ? tr('Rivonia, Sandton','桑顿 · Rivonia') : selected.name || tr('Station location','场站位置');
-  const mapCaption = located ? tr('Station location', '场站位置') :
-    rivonia ? tr('Area overview', '区域概览') : tr('Coordinates unavailable', '场站坐标待发布');
-  const mapAlternative = mapLink ? '<a class="driver-map-link" href="' + esc(mapLink) +
-    '" target="_blank" rel="noopener noreferrer">' + (located ? tr('Get directions ↗','导航到这里 ↗') : tr('Open map ↗','打开地图 ↗')) + '</a>' : '';
-  const fallback = '<div class="driver-map-placeholder"><span class="driver-map-fallback-icon" aria-hidden="true">⌖</span>' +
-    '<strong>' + esc(reportOnly ? 'Edenburg, Sandton' : area) + '</strong>' +
-    '<span>' + (located || mapLink ? tr('Map preview unavailable','地图预览暂不可用') : mapCaption) + '</span>' +
-    (located ? '<button type="button" data-map-info="'+esc(driverStationKey(mapSite))+'">'+tr('Station details','查看场站信息')+'</button>' : '')+'</div>';
+function resetHomeView(){
+  homeMapInteractive=false;
+  homeLocationRequest++;
+  homePosition=null;
+  homeLocationState='idle';
+}
 
-  function stationButton(item, index) {
-    const isReport = index === null;
-    const address = isReport ? 'Edenburg, Sandton' : [item.address,item.city].filter(Boolean).join(', ');
-    const label = isReport ? tr('From the charging order report','充电订单报表')
-      : tr('View connectors','查看枪口');
-    const {availability,power,price}=driverStationFacts(item,feedReady,tr);
-    const actions='<div class="home-station-actions">'+(stationCoordinates(item)?'<button type="button" class="driver-map-link" data-directions="'+esc(driverStationKey(item))+'">'+tr('Directions ↗','导航 ↗')+'</button>':'')+
-      '<button type="button" data-page="scan">'+tr('Scan to charge','扫码充电')+'</button></div>';
-    return '<button type="button" class="recommended-card driver-site" ' +
-      (isReport ? 'data-act="report-site"' : 'data-site="' + index + '"') + '>' +
-      '<span class="recommended-avatar" aria-hidden="true">ϟ</span><span class="recommended-copy"><small>' +
-      label + '</small><b>' + esc(isReport ? '382 Rivonia' : item.name || item.id) + '</b>' +
-      (address ? '<span>' + esc(address) + '</span>' : '') +
-      '<span class="station-facts"><span>'+tr('Up to ','最高 ')+esc(power)+'</span><span class="station-availability">'+esc(availability)+'</span><span class="driver-site-rate">'+esc(price)+'</span></span>'+
-      '</span><span class="recommended-arrow" aria-hidden="true">›</span></button>'+actions;
-  }
+function requestHomeDistance(render){
+  if(homeLocationState==='locating')return;
+  const request=++homeLocationRequest;
+  let timer;
+  const finish=point=>{
+    clearTimeout(timer);
+    if(request!==homeLocationRequest)return;
+    homeLocationRequest++;
+    homePosition=point;
+    homeLocationState=point?'ready':'unavailable';
+    render();
+  };
+  if(!navigator.geolocation){finish(null);return;}
+  homeLocationState='locating';
+  render();
+  timer=setTimeout(()=>finish(null),10000);
+  try{
+    navigator.geolocation.getCurrentPosition(position=>finish([position.coords.latitude,position.coords.longitude]),
+      ()=>finish(null),{enableHighAccuracy:false,maximumAge:120000,timeout:8500});
+  }catch{finish(null);}
+}
 
-  let stationList;
-  if (selected) {
-    const first = locations.indexOf(selected);
-    const rest = locations.flatMap((item, i) => i === first ? [] : [stationButton(item, i)]);
-    stationList = stationButton(selected, first) + (rest.length ?
-      '<details class="driver-more-sites"><summary>' + tr('More stations', '更多场站') + ' (' + rest.length +
-      ')</summary>' + rest.join('') + '</details>' : '');
-  } else if (reportOnly) {
-    stationList = stationButton(null, null);
-  } else {
-    stationList = '<p class="driver-directory-empty">' + tr('No public stations listed yet.', '暂时没有公开场站。') + '</p>';
+function homeDistance(site){
+  const point=stationCoordinates(site);
+  if(!homePosition || !point)return null;
+  const radians=n=>n*Math.PI/180;
+  const [a,b]=homePosition.map(radians),[c,d]=point.map(radians);
+  const h=Math.sin((c-a)/2)**2+Math.cos(a)*Math.cos(c)*Math.sin((d-b)/2)**2;
+  return 12742*Math.asin(Math.sqrt(Math.min(1,h)));
+}
+
+function homeMapPreview(site,tr,esc){
+  const point=stationCoordinates(site);
+  if(!point)return '<div class="home-no-map">'+driverIcon('pin',24)+tr('Map location not published','场站坐标待公布')+'</div>';
+  const key=esc(driverStationKey(site)),coords=point.join(',');
+  const googleKey=window.AFE_CONFIG?.AFE_GOOGLE_STATIC_MAPS_KEY;
+  let snapshot='';
+  if(googleKey && !homeMapInteractive && navigator.onLine!==false){
+    const url=new URL('https://maps.googleapis.com/maps/api/staticmap');
+    url.search=new URLSearchParams({center:coords,zoom:'16',size:'480x206',scale:'2',maptype:'roadmap',
+      markers:'color:0x0F766E|'+coords,language:tr('en','zh-CN'),key:googleKey});
+    snapshot='<img class="home-map-image" alt="" referrerpolicy="origin" src="'+esc(url.href)+'">';
   }
-  let status = '';
-  if (loading) status = tr('Updating live status…', '正在更新实时状态…');
-  else if (reportOnly) status = !configured || catalogError === 'PRODUCTION_OCPI_NOT_CONFIGURED'
-    ? tr('Live connector status is pending.', '枪口实时状态待接入。')
-    : tr('Live connector status is unavailable.', '暂时无法更新枪口状态。');
-  const resume=returnOrder?'<button type="button" class="home-charge-action" data-act="return-charge" data-id="'+esc(returnOrder.id)+'">'+tr('Return to this charge','返回本次充电')+(returnOrder.gun?' · '+esc(returnOrder.gun):'')+' <span aria-hidden="true">›</span></button>':'';
-  const choose=plugged.length && selected && !resume?'<button type="button" class="home-charge-action" data-site="'+locations.indexOf(selected)+'">'+esc(selected.name)+' · '+
-    (plugged.length===1?esc(plugged[0])+tr(' plugged in · choose payment',' 已插枪 · 选支付方式'):tr('Select your plugged-in connector','请选择你已插好的枪口'))+' <span aria-hidden="true">›</span></button>':'';
-  return '<section class="home-map-first driver-home" aria-label="' + title + '">' +
-    resume+choose+'<header class="map-home-top"><div><h1>' + title + '</h1></div>' +
-    (configured ? '<button type="button" class="map-filter-button driver-refresh" data-act="refresh" aria-label="' +
-      refresh + '" title="' + refresh + '"' + (loading ? ' disabled' : '') + '><span aria-hidden="true">↻</span></button>' : '') +
-    '</header><div class="driver-map-layout"><div class="driver-map-area">' +
-    (mapContent || fallback) + (mapContent ? '<a class="driver-map-credit" href="https://www.openstreetmap.org/copyright" ' +
-      'rel="noopener noreferrer" target="_blank">© OpenStreetMap contributors</a>' : '') +
-    '</div><div class="driver-map-legend"><span>' + esc(area) + ' · ' + mapCaption + '</span>' + (located?'':mapAlternative) +
-    '</div></div><section class="station-drawer driver-directory"><div class="driver-grip" aria-hidden="true"></div>' +
-    '<div class="drawer-heading"><h2>' + tr('Charging stations','充电场站') + '</h2></div>' + stationList +
-    (status ? '<p class="driver-live-note" role="status">' + status + '</p>' : '') + '</section></section>';
+  // Public Google Maps share for this exact OCPI location and coordinates.
+  const share=!snapshot && !homeMapInteractive && navigator.onLine!==false && site.id==='ZA41020001000001' &&
+    point[0]===-26.043889 && point[1]===28.06029;
+  const shareUrl='https://www.google.com/maps/embed?pb=!1m17!1m12!1m3!1d3584.684136710539!2d28.06029!3d-26.043889!2m3!1f0!2f0!3f0!3m2!1i1024!2i768!4f13.1!3m2!1m1!2zMjbCsDAyJzM4LjAiUyAyOMKwMDMnMzcuMCJF!5e0!3m2!1sen!2sza!4v1796110210002!5m2!1sen!2sza';
+  const embed=share?'<iframe class="home-map-embed" title="'+tr('Google map of 382 Rivonia','382 Rivonia 的 Google 地图')+'" src="'+shareUrl+'" referrerpolicy="origin" loading="lazy"></iframe>':'';
+  const zoom=homeMapInteractive?16:14;
+  const mapId=esc([point[0],point[1],zoom,tr('en','zh')].join('/'));
+  const live='<div class="driver-live-map" role="region" aria-label="'+tr('Station map','场站地图')+'" data-map-id="'+mapId+'" data-zoom="'+zoom+'" data-lat="'+point[0]+'" data-lon="'+point[1]+'" data-pin="yes"'+(homeMapInteractive?'':' inert')+'></div>'+
+    '<span class="driver-map-status" data-map-status role="status" hidden></span><a class="driver-map-credit" href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">© OpenStreetMap contributors</a>';
+  const view=esc([driverStationKey(site),mapId,homeMapInteractive,share?'embed':snapshot?'static':'local'].join('/'));
+  return '<div class="home-map'+(homeMapInteractive?' is-interactive':'')+(share?' has-share':'')+'" data-home-map data-map-view="'+view+'">'+
+    '<div class="home-map-live"'+(snapshot || share?' hidden':'')+'>'+live+'</div>'+snapshot+embed+
+    (homeMapInteractive?'':'<button class="home-map-hit" type="button" data-directions="'+key+'" aria-label="'+tr('Directions to ','导航到 ')+esc(site.name || site.id)+'"></button>')+'</div>';
+}
+
+// Keep the live map or Google frame mounted while balances and availability refresh.
+function updateHomeAroundMap(root,html){
+  const current=root.querySelector('[data-map-view]');
+  if(!current)return false;
+  const template=document.createElement('template');
+  template.innerHTML=html;
+  const next=template.content.querySelector('[data-map-view]');
+  if(!next || current.dataset.mapView!==next.dataset.mapView)return false;
+  function replaceSiblings(keep,source){
+    while(keep.previousSibling)keep.previousSibling.remove();
+    while(keep.nextSibling)keep.nextSibling.remove();
+    while(source.previousSibling)keep.parentNode.insertBefore(source.parentNode.firstChild,keep);
+    while(source.nextSibling)keep.parentNode.append(source.nextSibling);
+  }
+  replaceSiblings(current,next);
+  replaceSiblings(current.parentElement,next.parentElement);
+  return true;
+}
+
+function syncHomeMap(root,tr,sites,onSelect){
+  const frame=root.querySelector('[data-home-map]');
+  const live=frame?.querySelector('.home-map-live');
+  const image=frame?.querySelector('.home-map-image');
+  const embed=frame?.querySelector('.home-map-embed');
+  const enableLive=()=>{
+    if(!frame.isConnected)return;
+    if(image)image.hidden=true;
+    if(embed){embed.hidden=true;frame.classList.remove('has-share');}
+    live.hidden=false;
+    const map=live.querySelector('[data-map-id]');
+    map.dataset.driverMap=map.dataset.mapId;
+    map.inert=!homeMapInteractive;
+    syncDriverMap(root,tr,sites,onSelect);
+    // Leaflet may reuse a previously mounted element after a render.
+    const mounted=live.querySelector('[data-driver-map]');
+    if(mounted)mounted.inert=!homeMapInteractive;
+  };
+  if(image && !image.hidden){
+    image.onerror=enableLive;
+    if(image.complete && !image.naturalWidth){enableLive();return;}
+  }
+  if(embed)embed.onerror=enableLive;
+  if(live && !live.hidden)enableLive();
+  else syncDriverMap(root,tr,sites,onSelect);
+}
+
+function driverHome({tr,esc,locations,site,loading,catalogError,configured,sourceTime,returnOrder,plugged=[],driver={}}){
+  const fresh=!!sourceTime && !catalogError && configured;
+  let selected=site || locations[0];
+  if(homePosition && locations.length){
+    const ranked=locations.map(item=>({item,km:homeDistance(item)})).filter(entry=>entry.km!==null).sort((a,b)=>a.km-b.km);
+    if(ranked.length)selected=ranked[0].item;
+  }
+  const reportOnly=!selected && !fresh;
+  const name=typeof driver.name==='string'?driver.name.trim():'';
+  const initial=Array.from(name.split(/\s+/)[0] || '')[0] || '';
+  const greeting=name?tr('Hi, ','你好，')+esc(name):tr('Hi there','你好');
+  const greetingRow='<header class="home-greeting"><button class="home-avatar" type="button" data-page="profile" aria-label="'+tr('My profile','我的资料')+'">'+
+    (initial?esc(initial.toLocaleUpperCase()):driverIcon('profile',23))+'</button><h1>'+greeting+'</h1>'+
+    '<button type="button" class="home-scan" data-page="scan">'+driverIcon('scan',18)+tr('Scan','扫码')+'</button></header>';
+  const resume=returnOrder?'<button type="button" class="home-resume" data-act="return-charge" data-id="'+esc(returnOrder.id)+'">'+driverIcon('plug',18)+
+    '<span>'+tr('Return to this charge','返回本次充电')+(returnOrder.gun?' · '+esc(returnOrder.gun):'')+'</span>'+driverIcon('arrow',17)+'</button>':'';
+  const pluggedHere=selected && selected===site && plugged.length && !returnOrder;
+  const siteAction=item=>item?'data-site="'+locations.indexOf(item)+'"':'data-act="report-site"';
+  function stationCard(item){
+    const title=esc(item?.name || item?.id || '382 Rivonia');
+    const address=esc(item ? item.address || item.city || '' : 'Edenburg, Sandton');
+    const point=stationCoordinates(item),km=homeDistance(item);
+    const {power,availability,price}=driverStationFacts(item,fresh,tr);
+    const chip=(icon,label,attr='')=>attr?'<button type="button" class="home-chip" '+attr+'>'+driverIcon(icon,14)+label+'</button>':
+      '<span class="home-chip">'+driverIcon(icon,14)+label+'</span>';
+    const directions=point?'data-directions="'+esc(driverStationKey(item))+'"':'';
+    let distance=tr('Distance','距我多远'),distanceAction=directions?'data-act="home-distance"':'';
+    if(km!==null){distance=tr('Direct ','直线 ')+km.toLocaleString(tr('en-ZA','zh-CN'),{maximumFractionDigits:1})+' km';distanceAction=directions;}
+    else if(homeLocationState==='locating'){distance=tr('Locating…','定位中…');distanceAction='disabled';}
+    else if(homeLocationState==='unavailable'){distance=tr('Map distance','地图查距离');distanceAction=directions;}
+    const minutes=km===null?null:Math.max(1,Math.round(km/30*60));
+    const eta=minutes===null?tr('Check ETA','查看车程'):tr('Est. '+minutes+' min','粗估 '+minutes+' 分钟');
+    const estimateNote=tr('Rough estimate at 30 km/h using straight-line distance. Open navigation for the road route.',
+      '按直线距离和平均 30 km/h 粗估，点击导航查看实际路线。');
+    const etaAction=minutes===null?directions:directions+' title="'+estimateNote+'" aria-label="'+eta+' · '+estimateNote+'"';
+    const explore=tr('Explore station map','浏览场站地图'),navigate=tr('Directions','导航');
+    const mapMode='<button type="button" class="home-map-mode" data-act="home-map-mode" aria-pressed="'+homeMapInteractive+'" aria-label="'+explore+'" title="'+explore+'">'+driverIcon('layers',17)+'</button>';
+    const mapDirections=point?'<button type="button" class="home-map-directions" '+directions+' aria-label="'+navigate+'" title="'+navigate+'">'+driverIcon('navigate',17)+'<span>'+navigate+'</span></button>':'';
+    const travel=point?chip('route',distance,distanceAction)+chip('clock',eta,etaAction)+mapMode:'';
+    const browseText=pluggedHere ? (plugged.length===1?esc(plugged[0])+tr(' · Choose payment',' · 选支付方式'):tr('Choose connector','选择充电枪')) : tr('View connectors','查看枪口');
+    const tag=homePosition && point?tr('Nearest station','最近场站'):tr('Charging station','充电场站');
+    return '<article class="home-station"><div class="home-station-head"><div class="home-station-top"><span>'+tag+'</span><span class="home-availability">'+driverIcon('plug',13)+esc(availability)+'</span></div>'+
+      '<h2><button type="button" '+siteAction(item)+'>'+title+'</button></h2>'+
+      (address?'<p class="home-address">'+driverIcon('pin',15)+'<span>'+address+'</span></p>':'')+
+      '<div class="home-chips">'+chip('bolt',esc(power))+travel+'</div></div>'+
+      homeMapPreview(item,tr,esc)+'<div class="home-station-footer"><div class="home-rate"><small>'+tr('Charging rate','充电费率')+'</small>'+
+      '<strong>'+esc(price).replace('/kWh','<small>/kWh</small>')+'</strong></div>'+mapDirections+'<button type="button" class="home-charge" '+siteAction(item)+'>'+browseText+driverIcon('arrow',16)+'</button></div></article>';
+  }
+  let directory=selected || reportOnly?stationCard(selected):'<section class="home-empty">'+driverIcon('pin',24)+'<p>'+tr('No public charging stations are listed yet.','暂时没有公开充电场站。')+'</p></section>';
+  const other=locations.filter(item=>item!==selected);
+  if(other.length)directory+='<details class="home-other"><summary>'+tr('More stations','更多场站')+' ('+other.length+')</summary>'+other.map(item=>'<button type="button" '+siteAction(item)+'>'+driverIcon('pin',16)+esc(item.name || item.id)+driverIcon('next',15)+'</button>').join('')+'</details>';
+  const stationPhone=selected?.id==='ZA41020001000001' || reportOnly;
+  const support=stationPhone?'<a href="tel:+27687259103" class="home-pill home-support">'+driverIcon('support',19)+tr('Station support','联系场站')+'</a>':
+    '<button type="button" data-page="information-officer" class="home-pill home-support">'+driverIcon('support',19)+tr('Contact AFE','联系 AFE')+'</button>';
+  const shortcuts='<div class="home-shortcuts"><button type="button" data-page="vehicles" class="home-pill home-vehicles">'+driverIcon('car',20)+tr('My vehicles','我的车辆')+'</button>'+support+'</div>';
+  const wallet=Number.isSafeInteger(driver.balance);
+  const amount=wallet?'<strong class="home-balance"><small>R</small>'+esc((driver.balance/100).toLocaleString(tr('en-ZA','zh-CN'),{minimumFractionDigits:2,maximumFractionDigits:2}))+'</strong>':
+    '<strong class="home-tile-copy">'+(driver.signedIn?tr('View balance','查看余额'):tr('Sign in to view','登录查看'))+'</strong>';
+  const orderLabel=returnOrder?tr('Current charge','当前充电'):tr('Recent order','最近订单');
+  const orderTitle=returnOrder?(returnOrder.location || returnOrder.gun || tr('View charge','查看充电')):
+    driver.recent || (driver.signedIn?(driver.ordersReady?tr('No charges yet','暂无充电订单'):tr('View orders','查看订单')):tr('Sign in to view','登录查看'));
+  const tile=(icon,label,body,klass,attrs)=>'<button type="button" class="home-tile '+klass+'" '+attrs+'><span class="home-tile-top">'+driverIcon(icon,21)+driverIcon('diagonal',16)+
+    '</span><span class="home-tile-label">'+label+'</span>'+body+'</button>';
+  const assets='<div class="home-assets">'+tile('orders',orderLabel,'<strong class="home-tile-copy">'+esc(orderTitle)+'</strong>','home-order',
+    returnOrder?'data-act="return-charge" data-id="'+esc(returnOrder.id)+'"':'data-page="orders"')+
+    tile('wallet',tr('Wallet balance','钱包余额'),amount,'home-wallet','data-page="wallet"')+'</div>';
+  const note=catalogError || reportOnly ? tr('Live station status unavailable','场站实时状态暂不可用'):'';
+  const refresh=tr('Refresh station status','刷新场站状态');
+  return '<section class="driver-home home-v64" aria-label="'+tr('Home','首页')+'">'+greetingRow+resume+directory+shortcuts+assets+
+    (configured?'<div class="home-sync"><span role="status">'+(loading?tr('Updating…','正在更新…'):note)+'</span><button type="button" data-act="refresh" '+(loading?'disabled':'')+'>'+
+      driverIcon('refresh',15)+refresh+'</button></div>':'')+'</section>';
 }

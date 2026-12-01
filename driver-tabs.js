@@ -4,9 +4,26 @@ const driverIcons = {
   home: '<path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/>',
   wallet: '<path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v15H6.5A2.5 2.5 0 0 1 4 15.5z"/><path d="M4 7h14a2 2 0 0 1 2 2v8M15 12h5M6.5 21H20"/><circle cx="16.5" cy="12" r=".7"/>',
   orders: '<path d="M6 3h9l4 4v14H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z"/><path d="M14 3v5h5M8 12h8M8 16h8"/>',
-  profile: '<circle cx="12" cy="8" r="4"/><path d="M4 21v-2a8 8 0 0 1 16 0v2z"/>',
+  profile: '<circle cx="12" cy="8" r="3.6"/><path d="M4.7 20a7.4 7.4 0 0 1 14.6 0"/>',
+  bolt: '<path d="m13.5 2-9 12h6.7l-.8 8 9.1-12h-6.7z"/>',
+  pin: '<path d="M19 10c0 5-7 11-7 11S5 15 5 10a7 7 0 1 1 14 0Z"/><circle cx="12" cy="10" r="2.4"/>',
+  route: '<circle cx="5" cy="17" r="2"/><circle cx="19" cy="6" r="2"/><path d="M7 17h7a3 3 0 0 0 0-6h-4a2.5 2.5 0 0 1 0-5h7"/>',
+  clock: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7v5l3.2 2"/>',
+  arrow: '<path d="M4.5 12h14M13 6.5l5.5 5.5-5.5 5.5"/>',
+  next: '<path d="m9 5 7 7-7 7"/>',
+  diagonal: '<path d="M6 18 18 6M8 6h10v10"/>',
+  navigate: '<path d="m20 4-6.1 16-3.2-6.7L4 10.1z"/>',
+  layers: '<path d="m12 3 9 5-9 5-9-5zM3 12l9 5 9-5M3 16l9 5 9-5"/>',
+  refresh: '<path d="M20 5v5h-5M4 19v-5h5"/><path d="M5.1 8a7.4 7.4 0 0 1 12.7-2L20 10M4 14l2.2 4a7.4 7.4 0 0 0 12.7-2"/>',
+  car: '<path d="m5 10 1.5-4.1A2 2 0 0 1 8.4 4.6h7.2a2 2 0 0 1 1.9 1.3L19 10m-14 0h14l1 2.6V18H4v-5.4zM6 18v2m12-2v2M7 14h2m6 0h2"/>',
+  support: '<path d="M4 13v-2a8 8 0 0 1 16 0v4c0 3-2 5-6 5"/><rect x="3" y="10" width="4.5" height="7" rx="2"/><rect x="16.5" y="10" width="4.5" height="7" rx="2"/><path d="M12 20h2"/>',
+  plug: '<path d="M8 3v5m8-5v5M6 8h12v2a6 6 0 0 1-12 0zM12 16v5"/>',
   scan: '<path d="M4 8V5a1 1 0 0 1 1-1h3M16 4h3a1 1 0 0 1 1 1v3M20 16v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3M7 7h4v4H7zM14 7h3v3h-3zM14 14h3v3h-3zM7 14h2v3H7z"/>'
 };
+
+function driverIcon(name,size=20){
+  return '<svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" width="'+size+'" height="'+size+'" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">'+driverIcons[name]+'</svg>';
+}
 
 function driverNav(tr, page) {
   const tabs = [
@@ -15,11 +32,10 @@ function driverNav(tr, page) {
   ];
   const active = tabs.some(([key]) => key === page) ? page : 'home';
   const buttons = tabs.map(([key, label]) => {
-    return `<button type="button" data-page="${key}" class="${active === key ? 'active' : ''}"
+    return `<button type="button" data-page="${key}" aria-label="${label}" class="${active === key ? 'active' : ''}"
       ${active === key ? 'aria-current="page"' : ''}>
-      <span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="25" height="25"
-      fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${driverIcons[key]}</svg></span>
-      <span>${label}</span></button>`;
+      <span class="nav-icon">${driverIcon(key,22)}</span>
+      <span class="nav-label">${label}</span></button>`;
   }).join('');
   return `<nav class="app-nav" aria-label="${tr('Main navigation','主导航')}">${buttons}</nav>`;
 }
@@ -34,7 +50,7 @@ function driverTab({page, tr, paymentCard = '', hasOrder = false, scanFeedback =
   }
   if (page === 'orders') {
     return `<div class="wallet-title-row"><h1>${tr('Orders','订单')}</h1></div>
-      ${hasOrder ? '' : `<div class="wallet-empty order-empty"><span class="wallet-empty-icon" aria-hidden="true">▤</span>
+      ${hasOrder ? '' : `<div class="wallet-empty order-empty"><span class="wallet-empty-icon" aria-hidden="true">${driverIcon('orders',30)}</span>
         <b>${tr('No order open on this device','此设备上暂无已打开的订单')}</b></div>`}
       ${paymentCard}`;
   }
