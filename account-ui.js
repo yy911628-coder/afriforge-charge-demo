@@ -48,7 +48,7 @@ function driverAccount({root,tr,esc,navigate,render,getPage,getPayments,getCharg
     vat.required=input.checked;vat.disabled=!input.checked;
     if(!input.checked)vat.value='';
   });
-  const dashboard=ordersDashboard({tr,esc,render,api,owner:()=>profile?.user.uid,getPage,sessionLocation,getPayments});
+  const dashboard=ordersDashboard({root,tr,esc,render,api,owner:()=>profile?.user.uid,getPage,sessionLocation,getPayments});
   let returnHandled=false;
   function checkoutContext(){
     return {owner:profile?.user.uid,connector:getChargeConnector(),vehicleId:getPayments().vehicle(),
@@ -661,8 +661,7 @@ function driverAccount({root,tr,esc,navigate,render,getPage,getPayments,getCharg
     if(op==='invoice-retry')return invoices.retry();
     if(op==='invoice-print')return window.print();
     if(op==='invoice-html')return invoices.save();
-    if(op==='orders-range')return dashboard.load(id);
-    if(op==='orders-more')return dashboard.loadMore();
+    if(op.startsWith('orders-'))return dashboard.action(op,id);
     if(op==='history-order' && dashboard.select(id)){navigate('history-detail');return;}
     if(working)return;working=true;
     try{

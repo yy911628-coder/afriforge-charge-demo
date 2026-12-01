@@ -1,12 +1,18 @@
 'use strict';
 
-function ordersDashboard({tr,esc,render,api,owner,getPage,sessionLocation,getPayments}){
+function ordersDashboard({root,tr,esc,render,api,owner,getPage,sessionLocation,getPayments}){
   const ranges=[['7d','Last 7 days','近 7 天'],['30d','Last 30 days','近 30 天'],['year','This year','今年'],['all','All time','全部时间']];
+  const views=[['summary','Overview','总览'],['spend','Spend','花费'],['energy','Energy','电量']];
+  const dayMs=86400000;
+  const dayKey=ms=>new Date(ms).toISOString().slice(0,10);
+  const today=()=>dayKey(Date.now()+7200000);
+  const calendarIcon='<svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><rect x="3.5" y="5" width="17" height="16" rx="3"/><path d="M7.5 3v5m9-5v5m-13 3.5h17"/></svg>';
   const labels={COMPLETED:['Completed','已完成'],CANCELLED:['Cancelled','已取消'],NO_ENERGY:['No energy delivered','未充入'],
     REJECTED:['Start declined','启动失败'],CLOSED_UNCONFIRMED:['Start timed out','启动超时已关闭'],CANCEL_PENDING:['Cancelling start','正在取消启动'],
     IN_PROGRESS:['Starting or charging','启动或充电中'],AWAITING_CDR:['Awaiting bill','待出账'],PAYMENT_PENDING:['Confirming payment','扣款待确认'],
     PAYMENT_REQUIRED:['Payment due','待支付'],NOT_STARTED:['Not started','待启动'],UNVERIFIED:['Awaiting verification','待核对']};
-  let uid='',range='7d',revision=0,liveRevision=0,timer,totals=null,rows=[],cursor=null,more=false,failed=false,moreError=false;
+  let uid='',range='7d',from='',to='',sort='latest',metric='summary',revision=0,liveRevision=0,timer;
+  let report=null,rows=[],cursor=null,more=false,failed=false,moreError=false,dateDialog=null;
   let current=null,live=null,liveError=false,grant=null,detail=null;
   const money=n=>Number.isSafeInteger(n)?'R '+(n/100).toFixed(2):'—';
   const energy=n=>Number.isFinite(n)?String(Number(n.toFixed(3)))+' kWh':'—';
@@ -15,35 +21,41 @@ function ordersDashboard({tr,esc,render,api,owner,getPage,sessionLocation,getPay
   const datetime=o=>esc(new Date(o.createdAt).toLocaleString(tr('en-ZA','zh-CN'),{dateStyle:'medium',timeStyle:'short',timeZone:'Africa/Johannesburg'}));
   const act=(name,text,id='')=>'<button type="button" class="text-action" data-account="'+name+'" data-id="'+esc(id)+'">'+text+'</button>';
   const visible=()=>!!uid && uid===owner() && getPage()==='orders';
-  function leave(){++revision;++liveRevision;clearTimeout(timer);grant=null;}
+  function leave(){++revision;++liveRevision;clearTimeout(timer);grant=null;dateDialog?.close();}
   function enter(){
     leave();
-    if(uid!==owner()){uid=owner();range='7d';detail=null;}
-    rows=[];totals=null;current=null;live=null;liveError=false;
+    if(uid!==owner()){uid=owner();range='7d';from='';to='';sort='latest';metric='summary';detail=null;}
+    rows=[];report=null;current=null;live=null;liveError=false;
     if(visible()){void load(range);void pollCurrent();}
   }
+  function query(){
+    const params=new URLSearchParams({range});
+    if(range==='custom'){params.set('from',from);params.set('to',to);}
+    return '?'+params.toString();
+  }
   async function load(next,background=false){
-    if(!ranges.some(([key])=>key===next) || !visible())return;
+    if(!(next==='custom' || ranges.some(([key])=>key===next)) || !visible())return;
     range=next;
-    const version=++revision,query='?range='+range;
-    if(!background){rows=[];totals=null;cursor=null;failed=false;more=false;moreError=false;render();}
+    const version=++revision,period=query();
+    more=false;moreError=false;
+    if(!background){rows=[];report=null;cursor=null;failed=false;render();}
     try{
-      const [summary,history]=await Promise.all([api('/me/orders/insights'+query),api('/me/orders/history'+query)]);
+      const [summary,history]=await Promise.all([api('/me/orders/insights'+period+'&series=1'),api('/me/orders/history'+period+'&sort='+sort)]);
       if(version!==revision || !visible())return;
-      if(!summary.totals || !Array.isArray(history.orders))throw new Error();
+      if(!summary.totals || !summary.period || !Array.isArray(summary.days) || !Array.isArray(history.orders))throw new Error();
       const last=background && history.next?rows.findIndex(o=>o.id===history.next):-1;
       if(last>=0 && last<rows.length-1){
         const known=new Set(history.orders.map(o=>o.id));rows=history.orders.concat(rows.slice(last+1).filter(o=>!known.has(o.id)));
       }else{rows=history.orders;cursor=history.next;}
-      totals=summary.totals;failed=false;
-    }catch{if(version===revision && visible() && (!background || !totals))failed=true;}
+      report=summary;failed=false;
+    }catch{if(version===revision && visible() && (!background || !report))failed=true;}
     finally{if(version===revision && visible())render();}
   }
   async function loadMore(){
     if(!cursor || more || !visible())return;
     const version=revision;more=true;moreError=false;render();
     try{
-      const page=await api('/me/orders/history?range='+range+'&after='+encodeURIComponent(cursor));
+      const page=await api('/me/orders/history'+query()+'&sort='+sort+'&after='+encodeURIComponent(cursor));
       if(version!==revision || !visible())return;
       const known=new Set(rows.map(o=>o.id));
       rows=rows.concat(page.orders.filter(o=>!known.has(o.id)));cursor=page.next;
@@ -119,26 +131,175 @@ function ordersDashboard({tr,esc,render,api,owner,getPage,sessionLocation,getPay
     updateChargeNumber(meters,kwh>0?energy(kwh):null,tr('Waiting for energy reading','正在等候电量读数'));
     updateChargeNumber(price,kwh>0 && Number.isSafeInteger(live?.estimate)?money(live.estimate):null,tr('Waiting for cost','正在等候费用'));
   }
-  function screen(){
-    const filter='<div role="group" class="order-ranges" aria-label="'+tr('Date range','时间范围')+'">'+ranges.map(([key,en,zh])=>
-      '<button type="button" aria-pressed="'+(range===key)+'" data-account="orders-range" data-id="'+key+'">'+tr(en,zh)+'</button>').join('')+'</div>';
-    let body;
-    if(failed)body='<p role="alert">'+tr('Could not load orders.','暂时无法读取订单。')+'</p>'+act('orders-range',tr('Retry','重试'),range);
-    else if(!totals)body='<p role="status">'+tr('Loading orders…','正在读取订单…')+'</p>';
-    else{
-      const metrics=[[tr('Total spend','总花费'),money(totals.spendCents)],[tr('Total energy','总电量'),energy(totals.energyKwh)],
-        [tr('Total sessions','充电次数'),String(totals.sessions)+tr('',' 次')]];
-      const history=rows.filter(o=>o.id!==current?.id);
-      body='<section class="app-card rec-card order-insights"><h2>'+tr('Charging insights','充电统计')+'</h2><dl>'+metrics.map(([k,v])=>'<div><dt>'+k+'</dt><dd>'+esc(v)+'</dd></div>').join('')+'</dl>'+
-        (!totals.spendCents && !totals.sessions?'<p>'+tr('No spending in this period yet','该时段暂无充电消费')+'</p>':'')+'</section>'+
-        '<section class="rec-card order-history"><h2>'+tr('Order history','历史订单')+'</h2>'+(history.map(historyRow).join('') ||
-          '<p>'+tr('No past orders in this period.','该时段暂无历史订单。')+'</p>')+
-        (moreError?'<p role="alert">'+tr('Could not load the next page.','暂时无法读取下一页。')+'</p>':'')+
-        (cursor?'<button type="button" class="rec-refresh" data-account="orders-more"'+(more?' disabled':'')+'>'+tr(more?'Loading…':'Load more',more?'正在读取…':'加载更多')+'</button>':'')+'</section>';
-    }
-    return '<h1>'+tr('Orders','订单')+'</h1>'+pinned()+filter+body;
+  const locale=()=>tr('en-ZA','zh-CN');
+  const dateLabel=(iso,options={year:'numeric',month:'short',day:'numeric'})=>
+    new Intl.DateTimeFormat(locale(),{...options,timeZone:'UTC'}).format(new Date(iso+'T00:00:00Z'));
+  function rangeText(start,end){
+    if(!start)return tr('All time','全部时间');
+    if(start===end)return dateLabel(start);
+    const short={month:'short',day:'numeric'};
+    return dateLabel(start,start.slice(0,4)===end.slice(0,4)?short:undefined)+' – '+dateLabel(end);
   }
-  return {enter,leave,load,loadMore,screen,syncOrderMeter,current:()=>current,
+  function setDates(start,end){
+    if(!start || !end || start>end || end>today())return;
+    from=start;to=end;void load('custom');
+  }
+  function openDates(mode){
+    if(dateDialog || !visible())return;
+    const dialog=document.createElement('dialog'),last=today();
+    let single=mode==='day' || (mode!=='interval' && (!from || from===to || range!=='custom'));
+    const initialFrom=range==='custom'?from:single?last:(report?.period.from || last);
+    const initialTo=range==='custom'?to:last;
+    dialog.className='orders-date-sheet';dialog.setAttribute('aria-labelledby','orders-date-title');
+    dialog.innerHTML='<form><header><h2 id="orders-date-title" tabindex="-1">'+tr('Choose dates','选择日期')+'</h2><button type="button" data-close aria-label="'+tr('Close','关闭')+'">×</button></header>'+
+      '<div class="oi-switch" role="group" aria-label="'+tr('Selection mode','选择方式')+'"><button type="button" data-mode="day">'+tr('One day','指定某天')+'</button><button type="button" data-mode="interval">'+tr('Date range','日期区间')+'</button></div>'+
+      '<div class="oi-date-inputs"><label><span data-start-label></span><input name="from" type="date" required max="'+last+'" value="'+initialFrom+'"></label>'+
+      '<label data-end-label>'+tr('End date','结束日期')+'<input name="to" type="date" max="'+last+'" value="'+initialTo+'"></label></div>'+
+      '<div class="oi-quick-days"><button type="button" data-shortcut="0">'+tr('Today','今天')+'</button><button type="button" data-shortcut="1">'+tr('Yesterday','昨天')+'</button></div>'+
+      '<p class="oi-zone">'+tr('Dates use South African time (UTC+2).','日期按南非当地时间（UTC+2）。')+'</p><button type="submit" class="oi-apply">'+tr('Show orders','查看订单')+'</button></form>';
+    document.body.append(dialog);dateDialog=dialog;
+    const form=dialog.querySelector('form'),start=form.elements.namedItem('from'),end=form.elements.namedItem('to');
+    function display(){
+      dialog.querySelector('[data-mode="day"]').setAttribute('aria-pressed',String(single));
+      dialog.querySelector('[data-mode="interval"]').setAttribute('aria-pressed',String(!single));
+      dialog.querySelector('[data-start-label]').textContent=single?tr('Date','日期'):tr('Start date','开始日期');
+      dialog.querySelector('[data-end-label]').hidden=single;end.disabled=single;end.required=!single;end.min=start.value;
+    }
+    function apply(startDate,endDate){dialog.close();setDates(startDate,endDate);}
+    dialog.addEventListener('click',e=>{
+      const control=e.target.closest('button');
+      if(control?.hasAttribute('data-close'))dialog.close();
+      else if(control?.dataset.mode){single=control.dataset.mode==='day';display();}
+      else if(control?.hasAttribute('data-shortcut')){
+        const date=dayKey(Date.parse(last+'T00:00:00Z')-Number(control.dataset.shortcut)*dayMs);apply(date,date);
+      }
+    });
+    start.addEventListener('input',()=>{end.min=start.value;});
+    form.addEventListener('submit',e=>{e.preventDefault();if(form.reportValidity())apply(start.value,single?start.value:end.value);});
+    dialog.addEventListener('close',()=>{dialog.remove();if(dateDialog===dialog)dateDialog=null;
+      if(visible())root.querySelector('[data-account="orders-dates"]')?.focus({preventScroll:true});
+    },{once:true});
+    display();dialog.showModal();dialog.querySelector('h2').focus();
+  }
+  function selectMetric(next,focus=false){
+    if(!views.some(([key])=>key===next) || !visible())return;
+    metric=next;render();
+    if(focus)root.querySelector('[data-account="orders-metric"][data-id="'+next+'"]')?.focus({preventScroll:true});
+  }
+  function action(op,id){
+    if(!visible())return;
+    if(op==='orders-more')return loadMore();
+    if(op==='orders-range')return load(range);
+    if(op==='orders-dates')return openDates();
+    if(op==='orders-metric')return selectMetric(id,true);
+    if(op==='orders-bucket'){
+      const [start,end]=id.split('/');setDates(start,end);
+    }
+  }
+  root.addEventListener('change',event=>{
+    const field=event.target;
+    if(!visible())return;
+    if(field.matches('[data-oi-range]')){
+      const choice=field.value;
+      if(choice==='day' || choice==='interval'){field.value=range;openDates(choice);}
+      else void load(choice);
+    }
+    if(field.matches('[data-oi-sort]') && ['latest','oldest'].includes(field.value)){sort=field.value;void load(range);}
+  });
+  let touch=null;
+  root.addEventListener('touchstart',e=>{
+    touch=visible() && e.touches.length===1 && e.target.closest('.oi-panel') && !e.target.closest('.oi-plot')?e.touches[0]:null;
+  },{passive:true});
+  root.addEventListener('touchcancel',()=>{touch=null;},{passive:true});
+  root.addEventListener('touchend',e=>{
+    if(!touch)return;
+    const dx=e.changedTouches[0].clientX-touch.clientX,dy=e.changedTouches[0].clientY-touch.clientY;touch=null;
+    if(Math.abs(dx)<45 || Math.abs(dx)<Math.abs(dy)*1.4)return;
+    const index=views.findIndex(([key])=>key===metric)+(dx<0?1:-1);
+    if(views[index])selectMetric(views[index][0]);
+  },{passive:true});
+  function metricRow(icon,title,value,extra=''){
+    return '<div class="oi-stat"><i aria-hidden="true">'+driverIcon(icon,17)+'</i><div><dt>'+title+'</dt><dd>'+value+'</dd>'+extra+'</div></div>';
+  }
+  function overview(){
+    const {totals,durationSeconds,timedSessions}=report;
+    const quantity=new Intl.NumberFormat(locale(),{maximumFractionDigits:3}).format(totals.energyKwh);
+    const duration=!timedSessions && totals.sessions?tr('Unreported','未上报'):
+      durationSeconds>0 && durationSeconds<60?tr('<1 min','不足 1 分钟').replace('<','&lt;'):Math.round(durationSeconds/60)+tr(' min',' 分钟');
+    const partial=timedSessions>0 && timedSessions<totals.sessions?'<small>'+tr('Reported for ','有时长的订单 ')+timedSessions+' / '+totals.sessions+'</small>':'';
+    const avg=totals.energyKwh>0?'R '+(totals.spendCents/100/totals.energyKwh).toFixed(2):'—';
+    return '<div class="oi-summary"><section class="oi-energy"><span class="oi-energy-icon">'+driverIcon('bolt',21)+'</span><div><h2>'+tr('Energy charged','累计充入电量')+'</h2>'+
+      '<strong>'+quantity+' <small>kWh</small></strong><p>'+totals.sessions+' '+tr(totals.sessions===1?'session':'sessions','次充电')+'</p></div></section>'+
+      '<dl class="oi-stats">'+metricRow('wallet',tr('Amount paid','实际花费'),money(totals.spendCents))+
+      metricRow('clock',tr('Charging time','充电时长'),duration,partial)+metricRow('bolt',tr('Avg paid / kWh','平均实付 / kWh'),avg)+'</dl></div>';
+  }
+  // Keep short periods daily and make wider totals readable on a phone.
+  function chartBuckets(){
+    const {from:start,to:end}=report.period;
+    if(!start)return {unit:'day',items:[]};
+    const stamp=d=>Date.parse(d+'T00:00:00Z'),span=(stamp(end)-stamp(start))/dayMs+1;
+    const unit=span<=31?'day':span<=731?'month':'year',length={day:10,month:7,year:4}[unit];
+    const values=new Map();
+    for(const day of report.days){
+      const key=day.date.slice(0,length),n=metric==='spend'?day.spendCents:day.energyKwh;
+      values.set(key,(values.get(key) || 0)+n);
+    }
+    const items=[];
+    for(let ms=stamp(start);ms<=stamp(end);){
+      const date=new Date(ms),key=dayKey(ms).slice(0,length);
+      const next=new Date(ms);
+      if(unit==='day')next.setUTCDate(date.getUTCDate()+1);
+      else if(unit==='month')next.setUTCMonth(date.getUTCMonth()+1,1);
+      else next.setUTCFullYear(date.getUTCFullYear()+1,0,1);
+      const until=Math.min(stamp(end),next.getTime()-dayMs);
+      const options=unit==='day'?{month:'short',day:'numeric'}:unit==='month'?{month:'short',year:'numeric'}:{year:'numeric'};
+      const short=unit==='day'?{day:'numeric'}:unit==='month'?{month:'short'}:{year:'numeric'};
+      const from=dayKey(ms),to=dayKey(until);
+      items.push({from,to,label:dateLabel(from,options),tick:dateLabel(from,short),value:values.get(key) || 0});
+      ms=next.getTime();
+    }
+    return {unit,items};
+  }
+  function trend(){
+    const cash=metric==='spend',title=cash?tr('Spend','花费'):tr('Energy','电量');
+    const {items,unit}=chartBuckets(),value=cash?money:energy;
+    const unitName=unit==='day'?tr('Per day','按日'):unit==='month'?tr('Per month','按月'):tr('Per year','按年');
+    const heading='<header class="oi-chart-head"><span class="oi-chart-icon">'+driverIcon(cash?'wallet':'bolt')+'</span><div><h2>'+title+'</h2><small>'+unitName+' · '+(cash?'ZAR':'kWh')+'</small></div>'+
+      '<strong>'+value(cash?report.totals.spendCents:report.totals.energyKwh)+'</strong></header>';
+    const max=Math.max(0,...items.map(item=>item.value));
+    if(!max)return heading+'<div class="oi-empty-chart">'+(cash?tr('No spending in this period yet','这段时间暂无实际花费'):tr('No energy delivered in this period yet','这段时间暂无充入电量'))+'</div>';
+    const bars=items.map((item,i)=>{
+      const name=item.label+' · '+value(item.value);
+      const showTick=items.length<=8 || i%Math.ceil(items.length/7)===0 || i===items.length-1;
+      return '<button type="button" data-account="orders-bucket" data-id="'+item.from+'/'+item.to+'" aria-label="'+esc(name)+'" title="'+esc(name)+'">'+
+        '<span class="oi-bar-track"><i style="height:'+(item.value/max*100).toFixed(3)+'%"'+(item.value?' class="positive"':'')+'></i></span><small aria-hidden="true">'+(showTick?esc(item.tick):'&nbsp;')+'</small></button>';
+    }).join('');
+    return heading+'<div class="oi-chart"><div class="oi-scale"><small>'+value(max)+'</small><small>0</small></div><div class="oi-plot" role="group" aria-label="'+tr('Select a period to see its orders','选择图中的日期查看订单')+'">'+bars+'</div></div>';
+  }
+  function screen(){
+    const options=ranges.map(([key,en,zh])=>'<option value="'+key+'"'+(range===key?' selected':'')+'>'+tr(en,zh)+'</option>').join('');
+    const selected=range==='custom'?'<option value="custom" selected>'+esc(rangeText(from,to))+'</option>':'';
+    const rangeFilter='<label class="oi-pill oi-period"><select data-oi-range aria-label="'+tr('Statistics period','统计时段')+'">'+options+selected+
+      '<option value="day">'+tr('Choose a day…','指定某天…')+'</option><option value="interval">'+tr('Date range…','自定义区间…')+'</option></select></label>';
+    const tabs='<div class="oi-switch" role="group" aria-label="'+tr('Chart view','统计视图')+'">'+views.map(([key,en,zh])=>
+      '<button type="button" data-account="orders-metric" data-id="'+key+'" aria-pressed="'+(metric===key)+'">'+tr(en,zh)+'</button>').join('')+'</div>';
+    const dateText=range==='custom'?rangeText(from,to):report?.period.from?rangeText(report.period.from,report.period.to):
+      range==='all'?tr('All dates','所有日期'):tr('Choose dates','选择日期');
+    const historyControls='<div class="oi-history-controls"><button class="oi-pill oi-date" type="button" data-account="orders-dates">'+calendarIcon+'<span>'+esc(dateText)+'</span></button>'+
+      '<label class="oi-pill"><select data-oi-sort aria-label="'+tr('Order sort','订单排序')+'"><option value="latest"'+(sort==='latest'?' selected':'')+'>'+tr('Latest first','最新在前')+'</option><option value="oldest"'+(sort==='oldest'?' selected':'')+'>'+tr('Oldest first','最早在前')+'</option></select></label></div>';
+    const history=rows.filter(o=>o.id!==current?.id);
+    let records=history.map(historyRow).join('');
+    if(report && !records)records='<div class="oi-no-orders">'+driverIcon('plug',28)+'<p>'+tr('No orders in this period','这段时间没有订单')+'</p></div>';
+    const panel=failed?'<div class="oi-message" role="alert">'+tr('Could not load orders.','暂时无法读取订单。')+act('orders-range',tr('Retry','重试'))+'</div>':
+      !report?'<div class="oi-message" role="status">'+tr('Loading orders…','正在读取订单…')+'</div>':metric==='summary'?overview():trend();
+    return '<div class="orders-dashboard"><h1>'+tr('Charging insights','充电统计')+'</h1>'+pinned()+'<div class="oi-period-row">'+rangeFilter+'</div>'+
+      '<section class="oi-panel" aria-label="'+tr('Charging statistics','充电数据')+'">'+panel+'</section>'+tabs+
+      '<section class="oi-history"><h2>'+driverIcon('clock',21)+tr('Charge history','充电记录')+'</h2>'+historyControls+
+      '<p class="oi-zone">'+tr('By order start date · South African time (UTC+2)','按订单发起日统计 · 南非时间（UTC+2）')+'</p>'+
+      (records?'<div class="oi-records">'+records+'</div>':'')+(moreError?'<p role="alert">'+tr('Could not load the next page.','暂时无法读取下一页。')+'</p>':'')+
+      (cursor?'<button type="button" class="rec-refresh" data-account="orders-more"'+(more?' disabled':'')+'>'+tr(more?'Loading…':'Load more',more?'正在读取…':'加载更多')+'</button>':'')+'</section></div>';
+  }
+  return {enter,leave,action,screen,syncOrderMeter,current:()=>current,
     select(id){detail=rows.find(o=>o.id===id);return !!detail;},
     detail:()=>detail && '<button class="text-action" data-page="orders">‹ '+tr('Orders','订单')+'</button><h1>'+tr('Order details','订单详情')+'</h1><section class="app-card rec-card">'+
       '<h2>'+station(detail)+'</h2><p>'+datetime(detail)+' · '+label(detail)+'</p>'+facts(detail)+(Number.isSafeInteger(detail.costCents)?'<p>'+tr('Final bill','最终账单')+' '+money(detail.costCents)+'</p>':'')+(detail.useTestCredit && Number.isSafeInteger(detail.fundedCents)?

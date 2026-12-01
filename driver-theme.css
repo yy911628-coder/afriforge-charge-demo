@@ -145,3 +145,91 @@ body,.appview {background:var(--screen-edge);color:var(--text)}
   .home-station,.home-tile,#driver-navigation .app-nav {border:1px solid CanvasText}
   #driver-navigation .app-nav button.active,.home-map-mode[aria-pressed=true] {outline:2px solid Highlight}
 }
+
+.orders-dashboard {display:grid;gap:14px;color:var(--text);font-variant-numeric:tabular-nums}
+.orders-dashboard h1 {margin:2px 0 0;font-size:clamp(1.7rem,6.6vw,2.25rem);line-height:1.15;letter-spacing:-.045em}
+.orders-dashboard h2,.orders-dashboard p,.orders-dashboard dl,.orders-dashboard dd {margin:0}
+.orders-dashboard .orders-current {margin:0;width:100%}
+.oi-period-row {display:flex}
+.oi-pill {display:inline-flex;align-items:center;position:relative;max-width:100%;min-width:0;min-height:42px;background:var(--surface);color:var(--text);border:1px solid var(--line);border-radius:22px;box-shadow:0 2px 6px rgba(25,48,65,.03);font:inherit}
+.oi-pill select {appearance:none;-webkit-appearance:none;cursor:pointer;min-width:0;max-width:100%;height:100%;min-height:42px;border:0;border-radius:inherit;background:transparent;color:inherit;font:inherit;font-weight:620;padding:0 32px 0 15px}
+.oi-pill:has(select)::after {content:"";position:absolute;right:14px;top:calc(50% - 4px);width:6px;height:6px;transform:rotate(45deg);border:solid var(--muted);border-width:0 1.6px 1.6px 0;pointer-events:none}
+.oi-pill option {background:var(--surface);color:var(--text)}
+.oi-panel,.oi-records {background:var(--surface);border-radius:24px;box-shadow:var(--shadow);min-width:0}
+.oi-panel {padding:10px;min-height:196px;box-sizing:border-box;touch-action:pan-y}
+.oi-panel:has(.oi-plot) {touch-action:auto}
+.oi-summary {display:grid;grid-template-columns:minmax(0, .98fr) minmax(0, 1.05fr);gap:12px;min-height:176px}
+.oi-energy {display:flex;flex-direction:column;justify-content:space-between;gap:12px;padding:15px 12px 17px;border-radius:18px;color:#f3fffd;background:linear-gradient(145deg,#087e80,#066266);overflow-wrap:anywhere}
+.oi-energy h2,.oi-energy p {color:#d2f4ed;font-size:.78rem;line-height:1.45;font-weight:560}
+.oi-energy strong {display:block;font-size:clamp(1.62rem,6.8vw,2.18rem);line-height:1.12;letter-spacing:-.055em;margin:5px 0}
+.oi-energy strong small {font-size:.72rem;letter-spacing:0;white-space:nowrap}
+.oi-energy-icon,.oi-chart-icon,.oi-stat i,.oi-history h2 svg {display:inline-grid;place-items:center;color:var(--green-deep);background:var(--mint);border-radius:11px}
+.oi-energy-icon {align-self:start;width:33px;height:33px;color:white;background:rgba(236,255,250,.14)}
+.oi-stats {display:grid;align-content:stretch;padding:0 3px 0 0;min-width:0}
+.oi-stat {display:flex;gap:9px;align-items:center;min-width:0;padding:8px 0}
+.oi-stat+.oi-stat {border-top:1px solid var(--line)}
+.oi-stat i {width:29px;height:29px;flex:none}
+.oi-stat:nth-child(2) i {color:#78539e;background:#efeaf8}
+.oi-stat:nth-child(3) i {color:var(--orange-ink);background:var(--orange-bg)}
+.oi-stat dt,.oi-chart-head small,.oi-zone,.oi-stat small,.oi-chart small {font-size:.73rem;line-height:1.35;color:var(--muted)}
+.oi-stat dd {font-size:clamp(.94rem,3.9vw,1.21rem);font-weight:730;line-height:1.18;letter-spacing:-.025em;overflow-wrap:anywhere}
+.oi-stat small {font-size:.65rem}
+.oi-switch {display:flex;align-items:center;gap:3px;border-radius:30px;background:var(--surface-2);padding:3px}
+.orders-dashboard>.oi-switch {justify-self:center;margin-top:-4px}
+.oi-switch button,.oi-quick-days button {cursor:pointer;border:0;background:transparent;color:var(--muted);font:inherit;font-size:.84rem;font-weight:650;border-radius:22px;min-height:40px;padding:0 15px}
+.oi-switch button[aria-pressed=true] {color:var(--green-deep);background:var(--surface);box-shadow:0 2px 7px #17394014}
+.oi-chart-head {display:flex;align-items:center;gap:8px;padding:6px 5px}
+.oi-chart-icon {width:34px;height:34px;flex:none}
+.oi-chart-head h2,.oi-history h2 {font-size:1.04rem;font-weight:720;line-height:1.25}
+.oi-chart-head strong {margin-left:auto;align-self:center;font-size:1.04rem;overflow-wrap:anywhere}
+.oi-empty-chart,.oi-message {display:flex;align-items:center;justify-content:center;text-align:center;color:var(--muted);font-size:.88rem;min-height:120px;padding:8px;gap:9px}
+.oi-message {min-height:174px}
+.oi-chart {padding:5px 6px 1px}
+.oi-scale {display:flex;justify-content:space-between;flex-direction:column;height:87px;float:left;margin:2px 7px 0 0}
+.oi-scale small {font-size:.61rem;white-space:nowrap}
+.oi-plot {display:flex;align-items:stretch;overflow-x:auto;overscroll-behavior-x:contain;gap:4px;min-width:0;padding-top:2px;scrollbar-width:thin;background:linear-gradient(to bottom,transparent 43px,var(--line) 44px,transparent 45px)}
+.oi-plot button {min-width:22px;flex:1 0 22px;display:flex;flex-direction:column;align-items:stretch;gap:4px;border:none;background:transparent;color:var(--text);cursor:pointer;padding:0 1px;text-align:center}
+.oi-bar-track {height:88px;display:flex;align-items:end;justify-content:center;border-bottom:1px solid var(--line)}
+.oi-bar-track i {width:74%;max-width:32px;border-radius:4px 4px 0 0;background:linear-gradient(#2dd4bf,#0a8882)}
+.oi-bar-track .positive {min-height:2px}
+.oi-plot button:focus-visible {outline-offset:-2px!important}
+.oi-plot button small {font-size:.62rem;min-height:16px;white-space:nowrap}
+.oi-history {display:grid;gap:10px;min-width:0;margin-top:3px}
+.oi-history h2 {display:flex;align-items:center;gap:8px}
+.oi-history h2 svg {width:32px;height:32px;padding:7px;box-sizing:border-box}
+.oi-history-controls {display:flex;align-items:stretch;gap:7px;font-size:.82rem}
+.oi-history-controls .oi-date {gap:8px;text-align:left;flex:1;cursor:pointer;padding:7px 12px;font:inherit;font-weight:620}
+.oi-date svg {color:var(--green-deep);flex:none}
+.oi-history-controls label {flex-shrink:0}
+.oi-zone {margin:0;color:var(--muted);font-size:.72rem}
+.oi-records {overflow:hidden}
+.oi-records .history-order {margin:0;padding:15px 16px;display:grid;gap:6px}
+.oi-records .history-order+.history-order {border-top:1px solid var(--line)}
+.oi-records .order-facts {margin:3px 0}
+.oi-records .order-facts dd {font-size:1.02rem;margin-top:2px}
+.oi-records .history-order header {align-items:start;flex-wrap:wrap;gap:3px 8px}
+.oi-records .history-order header span {background:var(--mint);color:var(--green-deep);padding:2px 8px;border-radius:10px;font-weight:600}
+.oi-records .text-action {justify-self:start;min-height:36px}
+.oi-no-orders {min-height:110px;display:grid;align-content:center;justify-items:center;gap:8px;color:var(--muted);font-size:.88rem}
+.orders-date-sheet {width:min(370px,calc(100% - 24px));max-height:calc(100dvh - 36px);box-sizing:border-box;margin:auto;padding:20px;border:1px solid var(--line);border-radius:24px;background:var(--surface);color:var(--text);font:inherit;box-shadow:0 18px 70px rgba(14,40,48,.22)}
+.orders-date-sheet::backdrop {background:rgba(12,34,44,.42)}
+.orders-date-sheet form,.oi-date-inputs {display:grid;gap:14px;min-width:0}
+.orders-date-sheet header {display:flex;align-items:center;justify-content:space-between}
+.orders-date-sheet header h2 {font-size:1.25rem;letter-spacing:-.03em;margin:0}
+.orders-date-sheet header button {width:38px;height:38px;border:0;border-radius:50%;background:var(--surface-2);color:var(--text);font-size:1.35rem;cursor:pointer}
+.orders-date-sheet .oi-switch button {flex:1}
+.oi-date-inputs label {display:grid;gap:5px;font-size:.82rem;color:var(--muted)}
+.oi-date-inputs [hidden] {display:none}
+.oi-date-inputs input {box-sizing:border-box;width:100%;min-width:0;min-height:44px;padding:6px 10px;font:inherit;font-size:1rem;color:var(--text);border:1px solid var(--line);border-radius:12px;background:var(--surface-2)}
+.oi-quick-days {display:flex;gap:7px}
+.oi-quick-days button {background:var(--mint);color:var(--green-deep)}
+.oi-apply {min-height:46px;font:inherit;font-weight:700;border:0;border-radius:18px;color:var(--action-ink);background:var(--accent-fill);cursor:pointer}
+@media(max-width:359px) {
+  .oi-summary {grid-template-columns:minmax(0,.9fr) minmax(0,1fr);gap:7px}
+  .oi-stat {gap:5px}.oi-stat i {width:24px;height:26px}
+  .oi-history-controls {font-size:.76rem}.oi-date {padding-inline:8px!important}
+}
+@media(forced-colors:active) {
+  .oi-panel,.oi-energy,.oi-records,.oi-switch button[aria-pressed=true] {border:1px solid CanvasText}
+  .oi-bar-track i {background:Highlight;forced-color-adjust:none}
+}
