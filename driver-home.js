@@ -109,14 +109,8 @@ function driverStationSheet({tr,findSite,isFresh,viewConnectors}) {
 }
 
 let mountedDriverMap=null;
-function syncDriverMap(root,tr,sites,onSelect){
-  const host=root.querySelector('[data-driver-map]');
-  if(mountedDriverMap && host && mountedDriverMap.key===host.dataset.driverMap){
-    if(host!==mountedDriverMap.host){
-      host.replaceWith(mountedDriverMap.host);
-      mountedDriverMap.map.invalidateSize({pan:false});
-      mountedDriverMap.update();
-    }
+function syncDriverMap(host,tr,sites,onSelect){
+  if(mountedDriverMap && mountedDriverMap.host===host){
     mountedDriverMap.syncPins(sites);
     return;
   }
@@ -169,21 +163,27 @@ function syncDriverMap(root,tr,sites,onSelect){
     const point=pins.get(focusedKey)?.getLatLng() || (pin && L.latLng(lat,lon));
     if(point && !map.getCenter().equals(point))map.panTo(point,{animate:false});
   });
+  let frameId=0;
   const update=()=>{
+    frameId=0;
+    if(!host.isConnected || host.closest('#driver-home-view[inert],.home-map-live[inert]'))return;
     const status=host.parentElement?.querySelector('[data-map-status]');
     if(!status)return;
-    const view=host.getBoundingClientRect(),local=bounds.contains(map.getCenter());
+    if(bounds.contains(map.getCenter())){status.hidden=true;return;}
+    const view=host.getBoundingClientRect();
     const visible=Array.from(host.querySelectorAll('img.leaflet-tile-loaded')).some(img=>{
       const box=img.getBoundingClientRect();
       return box.right>view.left && box.left<view.right && box.bottom>view.top && box.top<view.bottom;
     });
-    status.hidden=visible || local;
+    status.hidden=visible;
     status.textContent=tr('Street map unavailable here. Open the map below.','此区域的在线街道地图暂不可用，可点下方打开地图。');
   };
-  mountedDriverMap={host,map,key:host.dataset.driverMap,update,syncPins};
-  tiles.on('tileload load tileerror',update);
-  map.on('moveend zoomend',update);
-  update();
+  const schedule=()=>{if(!frameId)frameId=requestAnimationFrame(update);};
+  mountedDriverMap={host,map,update:schedule,syncPins};
+  tiles.on('tileload load tileerror',schedule);
+  map.on('moveend zoomend',schedule);
+  map.once('unload',()=>cancelAnimationFrame(frameId));
+  schedule();
 }
 
 let homeMapInteractive=false;
@@ -192,7 +192,6 @@ let homeLocationState='idle';
 let homeLocationRequest=0;
 
 function resetHomeView(){
-  homeMapInteractive=false;
   homeLocationRequest++;
   homePosition=null;
   homeLocationState='idle';
@@ -235,28 +234,39 @@ function homeMapPreview(site,tr,esc){
   const key=esc(driverStationKey(site)),coords=point.join(',');
   const googleKey=window.AFE_CONFIG?.AFE_GOOGLE_STATIC_MAPS_KEY;
   let snapshot='';
-  if(googleKey && !homeMapInteractive && navigator.onLine!==false){
+  if(googleKey && navigator.onLine!==false){
     const url=new URL('https://maps.googleapis.com/maps/api/staticmap');
     url.search=new URLSearchParams({center:coords,zoom:'16',size:'480x206',scale:'2',maptype:'roadmap',
       markers:'color:0x0F766E|'+coords,language:tr('en','zh-CN'),key:googleKey});
     snapshot='<img class="home-map-image" alt="" referrerpolicy="origin" src="'+esc(url.href)+'">';
   }
   // Public Google Maps share for this exact OCPI location and coordinates.
-  const share=!snapshot && !homeMapInteractive && navigator.onLine!==false && site.id==='ZA41020001000001' &&
+  const share=!snapshot && navigator.onLine!==false && site.id==='ZA41020001000001' &&
     point[0]===-26.043889 && point[1]===28.06029;
   const shareUrl='https://www.google.com/maps/embed?pb=!1m17!1m12!1m3!1d3584.684136710539!2d28.06029!3d-26.043889!2m3!1f0!2f0!3f0!3m2!1i1024!2i768!4f13.1!3m2!1m1!2zMjbCsDAyJzM4LjAiUyAyOMKwMDMnMzcuMCJF!5e0!3m2!1sen!2sza!4v1796110210002!5m2!1sen!2sza';
   const embed=share?'<iframe class="home-map-embed" title="'+tr('Google map of 382 Rivonia','382 Rivonia 的 Google 地图')+'" src="'+shareUrl+'" referrerpolicy="origin" loading="lazy"></iframe>':'';
-  const zoom=homeMapInteractive?16:14;
+  const zoom=snapshot || share?16:14;
   const mapId=esc([point[0],point[1],zoom,tr('en','zh')].join('/'));
   const live='<div class="driver-live-map" role="region" aria-label="'+tr('Station map','场站地图')+'" data-map-id="'+mapId+'" data-zoom="'+zoom+'" data-lat="'+point[0]+'" data-lon="'+point[1]+'" data-pin="yes"'+(homeMapInteractive?'':' inert')+'></div>'+
     '<span class="driver-map-status" data-map-status role="status" hidden></span><a class="driver-map-credit" href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">© OpenStreetMap contributors</a>';
-  const view=esc([driverStationKey(site),mapId,homeMapInteractive,share?'embed':snapshot?'static':'local'].join('/'));
+  const view=esc([driverStationKey(site),mapId,share?'embed':snapshot?'static':'local'].join('/'));
   return '<div class="home-map'+(homeMapInteractive?' is-interactive':'')+(share?' has-share':'')+'" data-home-map data-map-view="'+view+'">'+
-    '<div class="home-map-live"'+(snapshot || share?' hidden':'')+'>'+live+'</div>'+snapshot+embed+
-    (homeMapInteractive?'':'<button class="home-map-hit" type="button" data-directions="'+key+'" aria-label="'+tr('Directions to ','导航到 ')+esc(site.name || site.id)+'"></button>')+'</div>';
+    '<div class="home-map-live"'+((snapshot || share) && !homeMapInteractive?' inert':'')+'>'+live+'</div>'+snapshot+embed+
+    '<button class="home-map-hit" type="button" data-directions="'+key+'" aria-label="'+tr('Directions to ','导航到 ')+esc(site.name || site.id)+'"'+(homeMapInteractive?' hidden':'')+'></button></div>';
 }
 
-// Keep the live map or Google frame mounted while balances and availability refresh.
+function removeHomeSiblings(keep){
+  while(keep.previousSibling)keep.previousSibling.remove();
+  while(keep.nextSibling)keep.nextSibling.remove();
+}
+
+// Keep the map in its original DOM ancestry. Moving an iframe reloads its document.
+function parkHomeMap(root){
+  const map=root.querySelector('[data-map-view]');
+  if(!map){root.replaceChildren();return;}
+  for(let keep=map;keep!==root;keep=keep.parentElement)removeHomeSiblings(keep);
+}
+
 function updateHomeAroundMap(root,html){
   const current=root.querySelector('[data-map-view]');
   if(!current)return false;
@@ -265,8 +275,7 @@ function updateHomeAroundMap(root,html){
   const next=template.content.querySelector('[data-map-view]');
   if(!next || current.dataset.mapView!==next.dataset.mapView)return false;
   function replaceSiblings(keep,source){
-    while(keep.previousSibling)keep.previousSibling.remove();
-    while(keep.nextSibling)keep.nextSibling.remove();
+    removeHomeSiblings(keep);
     while(source.previousSibling)keep.parentNode.insertBefore(source.parentNode.firstChild,keep);
     while(source.nextSibling)keep.parentNode.append(source.nextSibling);
   }
@@ -275,31 +284,34 @@ function updateHomeAroundMap(root,html){
   return true;
 }
 
-function syncHomeMap(root,tr,sites,onSelect){
+function syncHomeMap(root,tr,sites,onSelect,returning=false){
   const frame=root.querySelector('[data-home-map]');
-  const live=frame?.querySelector('.home-map-live');
-  const image=frame?.querySelector('.home-map-image');
-  const embed=frame?.querySelector('.home-map-embed');
-  const enableLive=()=>{
-    if(!frame.isConnected)return;
-    if(image)image.hidden=true;
-    if(embed){embed.hidden=true;frame.classList.remove('has-share');}
-    live.hidden=false;
-    const map=live.querySelector('[data-map-id]');
-    map.dataset.driverMap=map.dataset.mapId;
-    map.inert=!homeMapInteractive;
-    syncDriverMap(root,tr,sites,onSelect);
-    // Leaflet may reuse a previously mounted element after a render.
-    const mounted=live.querySelector('[data-driver-map]');
-    if(mounted)mounted.inert=!homeMapInteractive;
-  };
-  if(image && !image.hidden){
-    image.onerror=enableLive;
-    if(image.complete && !image.naturalWidth){enableLive();return;}
+  const host=frame?.querySelector('[data-map-id]');
+  if(mountedDriverMap && mountedDriverMap.host!==host)syncDriverMap(null,tr,sites,onSelect);
+  if(!host)return;
+  const live=host.parentElement,preview=frame.querySelector('.home-map-image,.home-map-embed');
+  if(preview && !frame.dataset.previewFailed){
+    preview.onerror=()=>{
+      frame.dataset.previewFailed='yes';
+      if(frame.isConnected && !root.inert)syncHomeMap(root,tr,sites,onSelect);
+    };
+    if(preview.tagName==='IMG' && preview.complete && !preview.naturalWidth)frame.dataset.previewFailed='yes';
   }
-  if(embed)embed.onerror=enableLive;
-  if(live && !live.hidden)enableLive();
-  else syncDriverMap(root,tr,sites,onSelect);
+  const showLive=homeMapInteractive || !preview || !!frame.dataset.previewFailed;
+  const wasCovered=live.inert;
+  live.inert=!showLive;
+  if(preview)preview.inert=showLive;
+  frame.classList.toggle('is-interactive',homeMapInteractive);
+  frame.querySelector('.home-map-hit').hidden=homeMapInteractive;
+  host.inert=!homeMapInteractive;
+  if(showLive){
+    host.dataset.driverMap=host.dataset.mapId;
+    syncDriverMap(host,tr,sites,onSelect);
+    if(mountedDriverMap && (returning || wasCovered)){
+      mountedDriverMap.map.invalidateSize({pan:false,animate:false});
+      mountedDriverMap.update();
+    }
+  }
 }
 
 function driverHome({tr,esc,locations,site,loading,catalogError,configured,sourceTime,returnOrder,plugged=[],driver={}}){
@@ -353,10 +365,7 @@ function driverHome({tr,esc,locations,site,loading,catalogError,configured,sourc
   let directory=selected || reportOnly?stationCard(selected):'<section class="home-empty">'+driverIcon('pin',24)+'<p>'+tr('No public charging stations are listed yet.','暂时没有公开充电场站。')+'</p></section>';
   const other=locations.filter(item=>item!==selected);
   if(other.length)directory+='<details class="home-other"><summary>'+tr('More stations','更多场站')+' ('+other.length+')</summary>'+other.map(item=>'<button type="button" '+siteAction(item)+'>'+driverIcon('pin',16)+esc(item.name || item.id)+driverIcon('next',15)+'</button>').join('')+'</details>';
-  const stationPhone=selected?.id==='ZA41020001000001' || reportOnly;
-  const support=stationPhone?'<a href="tel:+27687259103" class="home-pill home-support">'+driverIcon('support',19)+tr('Station support','联系场站')+'</a>':
-    '<button type="button" data-page="information-officer" class="home-pill home-support">'+driverIcon('support',19)+tr('Contact AFE','联系 AFE')+'</button>';
-  const shortcuts='<div class="home-shortcuts"><button type="button" data-page="vehicles" class="home-pill home-vehicles">'+driverIcon('car',20)+tr('My vehicles','我的车辆')+'</button>'+support+'</div>';
+  const shortcuts='<button type="button" data-page="vehicles" class="home-pill home-vehicles">'+driverIcon('car',20)+tr('My vehicles','我的车辆')+'</button>';
   const wallet=Number.isSafeInteger(driver.balance);
   const amount=wallet?'<strong class="home-balance"><small>R</small>'+esc((driver.balance/100).toLocaleString(tr('en-ZA','zh-CN'),{minimumFractionDigits:2,maximumFractionDigits:2}))+'</strong>':
     '<strong class="home-tile-copy">'+(driver.signedIn?tr('View balance','查看余额'):tr('Sign in to view','登录查看'))+'</strong>';

@@ -21,6 +21,11 @@ body,.appview {background:var(--screen-edge);color:var(--text)}
 .afe-symbol svg {width:17px;height:17px}
 #afe-language {min-height:36px;min-width:44px;padding:5px 10px;font-size:12px;font-weight:650;color:var(--muted);background:var(--surface);border-radius:12px;border:1px solid var(--line)}
 .app-root .app-main {min-height:0;flex:1 1 0;overscroll-behavior-y:contain;padding-bottom:16px;scroll-padding-bottom:14px}
+/* Keep the map's browsing context and viewport when another tab is showing. */
+#live-charge {display:grid;grid-template:minmax(0,1fr) / minmax(0,1fr);position:relative;flex:1 1 0;min-height:0;min-width:0;overflow:hidden}
+#live-charge > .app-main {grid-area:1/1;min-width:0}
+#driver-home-view[inert] {visibility:hidden;opacity:0;pointer-events:none}
+.app-root #driver-page-view[hidden] {display:none}
 .app-root .app-main:has(> .home-v64) {padding:0;overflow-y:auto}
 .driver-home.home-v64 {display:grid;align-content:start;gap:14px;min-height:0;padding:8px 20px 6px;background:var(--bg);color:var(--text)}
 .home-v64 *, #driver-navigation * {box-sizing:border-box}
@@ -49,19 +54,19 @@ body,.appview {background:var(--screen-edge);color:var(--text)}
 .home-chip:first-child {background:var(--mint);color:var(--green-deep)}
 .home-chip button[disabled],.home-chip:disabled {cursor:wait}
 .home-map {position:relative;isolation:isolate;aspect-ratio:480/206;background:var(--surface-2);overflow:hidden}
-.home-map-live,.home-map-image,.home-map-hit {position:absolute;inset:0;width:100%;height:100%}
+.home-map-live,.home-map-image,.home-map-embed,.home-map-hit {position:absolute;inset:0;width:100%;height:100%}
 .home-map-live {z-index:0}
-.home-map-live[hidden],.home-map-image[hidden] {display:none}
+.home-map-image,.home-map-embed {display:block;z-index:1;border:0}
 .home-map-image {object-fit:fill}
-.home-map.has-share {aspect-ratio:auto;background:var(--surface-2)}
-.home-map-embed {display:block;width:100%;height:200px;border:0}
-.home-map-embed[hidden] {display:none}
+.home-map.has-share {aspect-ratio:auto;height:200px}
+.home-map-live[inert],.home-map-image[inert],.home-map-embed[inert] {visibility:hidden;opacity:0;pointer-events:none}
+.home-map-hit[hidden] {display:none}
 .home-map .driver-live-map {height:100%;width:100%}
 .home-map .station-pin-drop {left:8px;top:12px;width:33px;height:33px;border:2px solid white;background:#087c76;color:#effffd;box-shadow:-2px 3px 7px #123c4255}
 .home-map .station-pin-drop svg {height:20px;width:20px}
 .home-map .station-pin-halo {left:8px;width:32px;height:9px;bottom:4px;background:#148a7e4d;box-shadow:0 0 0 4px #168e8326}
 .home-map:not(.is-interactive) .leaflet-control-zoom {display:none}
-.home-map-hit {z-index:1;cursor:pointer;background:transparent}
+.home-map-hit {z-index:2;cursor:pointer;background:transparent}
 .home-map-live .driver-map-credit {z-index:3;pointer-events:auto;bottom:0;right:0;left:auto;width:auto;padding:1px 4px;background:#fffc;color:#334451;font:9px/1.3 system-ui,sans-serif}
 .home-map:has(.home-map-hit) .home-map-hit {bottom:14px;height:auto}
 .home-map.has-share .home-map-hit {inset:24% 19% 27%;height:auto;width:auto}
@@ -78,10 +83,8 @@ body,.appview {background:var(--screen-edge);color:var(--text)}
 .home-rate strong {font-size:20px;line-height:1.2;font-weight:750;letter-spacing:-.04em;overflow-wrap:anywhere}
 .home-rate strong small {margin-left:2px}
 .home-charge {border-radius:15px;min-height:44px;padding:8px 12px;font-size:13px!important;max-width:56%;text-align:center}
-.home-shortcuts,.home-assets {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
-.home-shortcuts .home-pill {min-height:44px;padding:9px 8px;border-radius:999px;text-decoration:none;font-size:14px;font-weight:680}
-.home-shortcuts .home-vehicles {color:var(--pink-ink);background:var(--pink-bg)}
-.home-shortcuts .home-support {color:var(--orange-ink);background:var(--orange-bg)}
+.home-assets {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.home-v64 .home-vehicles {min-height:44px;padding:9px 14px;border-radius:999px;font-size:14px;font-weight:680;color:var(--pink-ink);background:var(--pink-bg)}
 .home-assets .home-tile {padding:15px 16px;display:flex;flex-direction:column;align-items:stretch;min-height:125px;text-align:start;gap:4px;color:var(--text)}
 .home-tile-top {color:var(--green-deep);margin-bottom:auto;padding-bottom:9px}
 .home-tile-top svg:last-child {color:var(--muted)}
@@ -140,6 +143,8 @@ body,.appview {background:var(--screen-edge);color:var(--text)}
 }
 @media(prefers-reduced-motion:no-preference) {
   .home-v64 :is(button,a),#driver-navigation .app-nav button {transition:box-shadow .15s ease,background-color .15s ease}
+  .home-map-live,.home-map-image,.home-map-embed {transition:opacity .14s ease,visibility 0s}
+  .home-map-live[inert],.home-map-image[inert],.home-map-embed[inert] {transition-delay:0s,.14s}
 }
 @media(forced-colors:active) {
   .home-station,.home-tile,#driver-navigation .app-nav {border:1px solid CanvasText}

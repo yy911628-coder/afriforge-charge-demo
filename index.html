@@ -110,10 +110,10 @@ html[data-theme="dark"] .wallet-balance-card{border-color:#6cc99866;background:r
 .plug-recheck { margin: .8rem 0; }.plug-recheck p { margin: .45rem 0; font-size: .9rem; }
 </style>
 <link rel="stylesheet" href="./leaflet.css">
-<link rel="stylesheet" href="./recording.css?v=afe-v65">
-<link data-invoice-style rel="stylesheet" href="./invoice.css?v=afe-v65">
-<link rel="stylesheet" href="./account.css?v=afe-v65">
-<link rel="stylesheet" href="./driver-theme.css?v=afe-v65">
+<link rel="stylesheet" href="./recording.css?v=afe-v66">
+<link data-invoice-style rel="stylesheet" href="./invoice.css?v=afe-v66">
+<link rel="stylesheet" href="./account.css?v=afe-v66">
+<link rel="stylesheet" href="./driver-theme.css?v=afe-v66">
 </head>
 <body>
 <div class="appview">
@@ -124,7 +124,10 @@ html[data-theme="dark"] .wallet-balance-card{border-color:#6cc99866;background:r
     </header>
     <div id="connection-banner" role="alert" hidden></div>
     <div id="session-error-banner" hidden><strong role="alert"></strong><button type="button" aria-label="Dismiss">×</button></div>
-    <main id="live-charge" class="app-main afe-recording" aria-busy="true"></main>
+    <main id="live-charge" aria-busy="true">
+      <div id="driver-home-view" class="app-main afe-recording"></div>
+      <div id="driver-page-view" class="app-main afe-recording" hidden></div>
+    </main>
     <div id="station-action" hidden></div>
     <div id="driver-navigation"></div>
   </div>
@@ -158,20 +161,20 @@ html[data-theme="dark"] .wallet-balance-card{border-color:#6cc99866;background:r
     <button type="button" data-copy-coordinates></button>
   </div>
 </dialog>
-<script src="./config.js?v=afe-v65"></script>
-<script src="./mobile-runtime.js?v=afe-v65"></script>
-<script src="./api.js?v=afe-v65"></script>
-<script src="./account-session.js?v=afe-v65"></script>
-<script src="./invoice-view.js?v=afe-v65"></script>
-<script src="./orders-dashboard.js?v=afe-v65"></script>
-<script src="./wallet-refunds.js?v=afe-v65"></script>
-<script src="./account-ui.js?v=afe-v65"></script>
-<script src="./production-commands.js?v=afe-v65"></script>
-<script src="./station-experience.js?v=afe-v65"></script>
-<script src="./production-payments.js?v=afe-v65"></script>
+<script src="./config.js?v=afe-v66"></script>
+<script src="./mobile-runtime.js?v=afe-v66"></script>
+<script src="./api.js?v=afe-v66"></script>
+<script src="./account-session.js?v=afe-v66"></script>
+<script src="./invoice-view.js?v=afe-v66"></script>
+<script src="./orders-dashboard.js?v=afe-v66"></script>
+<script src="./wallet-refunds.js?v=afe-v66"></script>
+<script src="./account-ui.js?v=afe-v66"></script>
+<script src="./production-commands.js?v=afe-v66"></script>
+<script src="./station-experience.js?v=afe-v66"></script>
+<script src="./production-payments.js?v=afe-v66"></script>
 <script src="./leaflet.js"></script>
-<script src="./driver-home.js?v=afe-v65"></script>
-<script src="./driver-tabs.js?v=afe-v65"></script>
-<script src="./recording.js?v=afe-v65"></script>
+<script src="./driver-home.js?v=afe-v66"></script>
+<script src="./driver-tabs.js?v=afe-v66"></script>
+<script src="./recording.js?v=afe-v66"></script>
 <script>if (!AFEMobile.native && 'serviceWorker' in navigator) window.addEventListener('load', () => navigator.serviceWorker.register('./service-worker.js', {updateViaCache:'none'}).catch(() => {}));</script>
 </body></html>

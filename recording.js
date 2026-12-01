@@ -2,6 +2,8 @@
 (() => {
   'use strict';
   const root = document.getElementById('live-charge');
+  const homeView = document.getElementById('driver-home-view');
+  const pageView = document.getElementById('driver-page-view');
   const langButton = document.getElementById('afe-language');
   const navRoot = document.getElementById('driver-navigation');
   const idFields = ['country_code','party_id','location_id','evse_uid','connector_id'];
@@ -41,11 +43,12 @@
     return false;
   }
   const payments = productionPayments({tr, esc, pair, render, getAccount:()=>account,getGun:()=>selectedGun(),onStation:()=>page==='station',sessionLocation,gunName,navigate});
-  const account=driverAccount({root,tr,esc,navigate,render,getPage:()=>page,getPayments:()=>payments,
+  const account=driverAccount({root:pageView,tr,esc,navigate,render,getPage:()=>page,getPayments:()=>payments,
     getChargeConnector:()=>page==='station' ? connectorKey : '',sessionLocation});
   const priorSession = hasPriorSession();
   let page = 'home';
-  let renderedPage = '', lastContent = '', lastNav = '', lastFooter = '';
+  let renderedPage = '', lastContent = '', lastNav = '', lastFooter = '', homeOwner = '';
+  let homeScroll=0;
   const tabPages = new Set(['home','wallet','scan','orders','profile']);
   function esc(input) {
     return String(input ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -403,19 +406,33 @@
     langButton.textContent = chinese ? 'English' : '中文';
     langButton.setAttribute('aria-label',chinese ? 'Switch to English' : '切换为中文');
     root.setAttribute('aria-busy',String(page === 'home' && loading));
+    const owner=account.owner();
+    if(homeOwner && owner!==homeOwner){
+      homeView.replaceChildren();homeScroll=0;homeView.scrollTop=0;lastContent='';
+      resetHomeView();homeMapInteractive=false;syncDriverMap(null,tr,locations,stationSheet.open);
+    }
+    homeOwner=owner;
+    const onHome=page==='home',view=onHome?homeView:pageView;
     const content = browse(), samePage = page === renderedPage;
     if (!samePage || content !== lastContent) {
-      const scroll = samePage ? root.scrollTop : 0;
-      const openPanels = samePage ? Array.from(root.querySelectorAll('details'), item => item.open) : [];
+      const scroll = samePage ? view.scrollTop : onHome ? homeScroll : 0;
+      const openPanels = samePage ? Array.from(view.querySelectorAll('details'), item => item.open) : [];
       if (renderedPage === 'scan') driverStopCamera();
-      if(!(samePage && page==='home' && updateHomeAroundMap(root,content)))root.innerHTML = content;
-      root.querySelectorAll('details').forEach((item,i) => { if (openPanels[i]) item.open = true; });
-      root.scrollTop = scroll;
+      if(!samePage){
+        if(renderedPage==='home')homeScroll=homeView.scrollTop;
+        homeView.inert=!onHome;
+        pageView.hidden=onHome;
+        if(renderedPage==='home')parkHomeMap(homeView);
+        if(onHome)pageView.replaceChildren();
+      }
+      if(!(onHome && updateHomeAroundMap(view,content)))view.innerHTML = content;
+      view.querySelectorAll('details').forEach((item,i) => { if (openPanels[i]) item.open = true; });
+      view.scrollTop = scroll;
       lastContent = content; renderedPage = page;
     }
-    payments.syncScreen(root);
-    if(page==='orders')account.syncOrderMeter(root);
-    syncHomeMap(root,tr,locations,stationSheet.open);
+    payments.syncScreen(view);
+    if(page==='orders')account.syncOrderMeter(view);
+    if(onHome)syncHomeMap(homeView,tr,locations,stationSheet.open,!samePage);
     stationSheet.update();
     const walletTab=page==='wallet' || page==='wallet-refunds';
     const nav = driverNav(tr,walletTab?'wallet':['history-detail','order-info','invoice'].includes(page)?'orders':account.handles(page) && page!=='orders'?'profile':page);
