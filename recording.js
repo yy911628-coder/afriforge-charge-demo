@@ -18,8 +18,10 @@
   let loading = false, catalogError = '', manuallySelected = false;
   let pendingScan = null, autoPick = false, launchAtStation = true;
   let pendingPaymentReturn=null;
+  let billingCheck=null,scanAfterLogin=null,dialogOwner='';
+  const admissionDialog=document.getElementById('charge-admission');
   let scanIssue = null, checkedGun = '', scannedSiteKey = '';
-  let scannedPlug = null, plugTimer, catalogRequest;
+  let plugTimer, catalogRequest;
   const tr = (en, zh) => chinese ? zh : en;
 
   // Old payment returns and stored attempts belong to their original environment.
@@ -45,8 +47,73 @@
   const payments = productionPayments({tr, esc, pair, render, getAccount:()=>account,getGun:()=>selectedGun(),onStation:()=>page==='station',sessionLocation,gunName,navigate});
   const account=driverAccount({root:pageView,tr,esc,navigate,render,getPage:()=>page,getPayments:()=>payments,
     getChargeConnector:()=>page==='station' ? connectorKey : '',sessionLocation});
+  function showAdmission(cents){
+    const hasBill=Number.isSafeInteger(cents) && cents>0;
+    dialogOwner=account.owner();
+    admissionDialog.querySelector('h2').textContent=hasBill?tr('Payment restricted','支付受限'):tr('Could not check your bills','暂时无法核对账单');
+    const message=hasBill?tr('You have R'+(cents/100).toFixed(2)+' in unpaid bills. Please settle them before charging.',
+      '您有 R'+(cents/100).toFixed(2)+' 的历史账单尚未支付。请结清欠款后继续充电。'):
+      tr('Check your connection and try again.','请检查网络后重试。');
+    admissionDialog.querySelector('p').textContent=message;
+    admissionDialog.querySelector('[data-dismiss]').textContent=tr('Close','关闭');
+    const pay=admissionDialog.querySelector('[data-pay]');
+    pay.textContent=tr('Pay now','去支付');pay.hidden=!hasBill;
+    if(!admissionDialog.open)admissionDialog.showModal();
+  }
+  admissionDialog.querySelector('[data-dismiss]').onclick=()=>admissionDialog.close();
+  admissionDialog.querySelector('[data-pay]').onclick=()=>{
+    admissionDialog.close();
+    if(dialogOwner && dialogOwner===account.owner())account.openUnpaidOrders();
+  };
+  window.addEventListener('afe-overdue-orders',event=>{
+    if(account.owner())showAdmission(event.detail?.totalOverdueCents);
+  });
+  async function afterBillingCheck(proceed,key=''){
+    const owner=account.owner();
+    if(!owner){navigate('login');return;}
+    if(admissionDialog.open || billingCheck?.key===key)return;
+    const selection=page==='station'?payments.selectionKey():null;
+    const ticket=billingCheck={key};
+    const valid=()=>billingCheck===ticket && account.owner()===owner && !document.hidden &&
+      (selection===null || selection===payments.selectionKey());
+    render();
+    try{
+      const summary=await AFEApi.account('/me/overdue');
+      if(!valid())return;
+      const cents=summary.totalOverdueCents;
+      if(summary.currency!=='ZAR' || !Number.isSafeInteger(cents) || cents<0 || summary.has_overdue_orders!==(cents>0)){
+        showAdmission(null);return;
+      }
+      if(cents>0){showAdmission(cents);return;}
+    }catch{
+      if(valid())showAdmission(null);
+      return;
+    }finally{
+      if(billingCheck===ticket){billingCheck=null;render();}
+    }
+    proceed();
+  }
+  function afterScan(raw,fromCamera,proceed){
+    if(!account.owner()){
+      scanAfterLogin={raw,fromCamera};
+      navigate('login');return;
+    }
+    return afterBillingCheck(proceed,raw);
+  }
+  function stationAction(action){
+    const gun=selectedGun();
+    if(action==='plug-first'){
+      account.toastText(tr('Plug in first.','请先插枪。'));
+      if(!document.hidden && AFEMobile.online())void refreshSites();
+      return;
+    }
+    if(action==='station-start' || action==='start-charge'){
+      return void afterBillingCheck(()=>payments.action(action,selectedGun()));
+    }
+    payments.action(action,gun);
+  }
   const priorSession = hasPriorSession();
-  let page = 'home';
+  let page = 'account-loading';
   let renderedPage = '', lastContent = '', lastNav = '', lastFooter = '', homeOwner = '';
   let homeScroll=0;
   const tabPages = new Set(['home','wallet','scan','orders','profile']);
@@ -59,18 +126,25 @@
   }
   const keyFor = driverStationKey;
   const selectedSite = () => locations.find(s => keyFor(s) === stationKey);
+  const catalogIsFresh = () => !!AFE_BASE_URL && AFEMobile.online() && !catalogError && !!sourceTime && Date.now()-Date.parse(sourceTime)<=60000;
   const stationSheet = driverStationSheet({
     tr, findSite:key=>page==='home' && locations.find(site=>keyFor(site)===key),
-    isFresh:()=>!!sourceTime && !catalogError && !!AFE_BASE_URL,
+    isFresh:catalogIsFresh,
     viewConnectors:openStation
+  });
+  const nearbyStations = driverNearbyStations({
+    tr, esc, getSites:()=>locations, isLoading:()=>loading,
+    isFresh:catalogIsFresh,
+    hasPlugged:site=>pluggedOptions(site).length>0, viewConnectors:openStation, render
   });
   function connectors(site) {
     if (!site) return [];
     const rivonia = keyFor(site) === keyFor(rivoniaSite);
+    const fresh=catalogIsFresh();
     return site.evses.flatMap(e => e.connectors.map(c => ({
       country_code:site.country_code, party_id:site.party_id, location_id:site.id, evse_uid:e.uid,
-      connector_id:c.id, standard:c.standard, status:catalogError?'UNKNOWN':String(c.status || e.status || 'UNKNOWN').toUpperCase(), tariff:catalogError?null:c.tariff,
-      vehicle_connection:catalogError?'UNKNOWN':(c.vehicle_connection || 'UNKNOWN'),
+      connector_id:c.id, standard:c.standard, status:fresh?String(c.status || e.status || 'UNKNOWN').toUpperCase():'UNKNOWN', tariff:catalogError?null:c.tariff,
+      vehicle_connection:fresh?(c.vehicle_connection || 'UNKNOWN'):'UNKNOWN',
       reportsPlugOnReserved:rivonia && e.connectors.length===1 && c.standard==='IEC_62196_T2_COMBO' &&
         rivoniaGuns.some(([,uid,id])=>e.uid===uid && c.id===id)
     })));
@@ -79,74 +153,13 @@
   const selectedGun = () => connectors(selectedSite()).find(g=>keyForGun(g)===connectorKey);
   function forgetScan() {
     clearTimeout(plugTimer);
-    scannedPlug = null;
   }
   function rememberScan(gun) {
     forgetScan();
-    const scan = {key:keyForGun(gun), waited:false, reported:false, checking:false, pending:null, note:''};
-    scannedPlug = scan;
+    const scannedKey=keyForGun(gun);
     plugTimer = setTimeout(() => {
-      if (scannedPlug !== scan || page !== 'station') return;
-      scan.waited = true;
-      render();
-      if (!document.hidden) void refreshSites();
+      if (page==='station' && connectorKey===scannedKey && !document.hidden && AFEMobile.online()) void refreshSites();
     },5000);
-  }
-  function canRecheck(gun) {
-    return page === 'station' && scannedPlug?.waited && gun && keyForGun(gun) === scannedPlug.key &&
-      gun.status === 'AVAILABLE' && gun.vehicle_connection !== 'CONNECTED' && !payments.preview.preview() && !payments.hasOrder() && !payments.acceptsStationStatus(gun);
-  }
-  function recheckPanel(gun) {
-    if(scannedPlug?.pending && gun && keyForGun(gun)===scannedPlug.key)
-      return '<div class="plug-recheck" role="status"><p>'+tr('Waiting up to 30 seconds for the station to confirm. Keep this page open.','正在等桩端确认，最多 30 秒。请保持此页打开。')+
-        '</p><button type="button" class="rec-refresh" data-act="cancel-plug-check">'+tr('Cancel start request','取消本次启动')+'</button></div>';
-    if (!canRecheck(gun)) return '';
-    const scan=scannedPlug;
-    return '<div class="plug-recheck"><button type="button" class="rec-refresh" data-act="recheck-plug"'+(scan.checking?' disabled':'')+'>'+
-      tr('I have plugged in · check again','我已插枪，重新检测')+'</button><p role="status">'+
-      (scan.checking ? tr('Checking this connector…','正在查询这把枪…') : scan.note==='expired' ?
-        tr('No plug confirmation arrived within 30 seconds. Check the connector and try again.','30 秒内未收到插枪确认。请核对枪口后重试。') : scan.note==='waiting' ?
-        tr('The station has not confirmed the connection yet. Check the connector and try again.','桩端尚未确认连接。请核对枪口，然后重试。') :
-        tr('Still waiting for the station to report a connection.','正在等待桩端上报连接状态。'))+'</p></div>';
-  }
-  async function recheckPlug(startRequested) {
-    const gun=selectedGun(), scan=scannedPlug;
-    if (document.hidden || !canRecheck(gun) || scan.checking || (startRequested && (!scan.reported || !payments.fundingReady(gun)))) return;
-    const selection=payments.selectionKey(),deadline=Date.now()+30000;
-    const request=startRequested ? {} : null;
-    const stillHere=()=>scannedPlug===scan && scan.pending===request && page==='station' && !document.hidden &&
-      (!request || (payments.selectionKey()===selection && !payments.preview.preview()));
-    scan.pending=request;
-    scan.reported=true; scan.checking=true; render();
-    const expiry=request && setTimeout(()=>{
-      if(scannedPlug===scan && scan.pending===request){
-        scan.pending=null;scan.checking=false;scan.note='expired';render();
-      }
-    },30000);
-    try {
-      if (catalogRequest) await catalogRequest;
-      while(stillHere() && (!request || Date.now()<deadline)){
-        await refreshSites();
-        const fresh=selectedGun();
-        if (!stillHere() || !fresh || keyForGun(fresh)!==scan.key || !['AVAILABLE','PREPARING'].includes(fresh.status)) return;
-        if (!request){scan.note='waiting';return;}
-        if (fresh.vehicle_connection==='CONNECTED'){
-          if(Date.now()<deadline && payments.fundingReady(fresh)) payments.action('station-start',fresh);
-          return;
-        }
-        if(fresh.vehicle_connection==='DISCONNECTED'){scan.note='waiting';return;}
-        await new Promise(done=>setTimeout(done,Math.max(0,Math.min(2000,deadline-Date.now()))));
-      }
-      if(stillHere())scan.note='expired';
-    } finally {
-      if(expiry)clearTimeout(expiry);
-      if(scan.pending===request){scan.pending=null;scan.checking=false;}
-      render();
-    }
-  }
-  function cancelPlugStart() {
-    if(!scannedPlug?.pending)return;
-    scannedPlug.pending=null;scannedPlug.checking=false;scannedPlug.note='';render();
   }
   function chooseSite(site) {
     stationKey = site ? keyFor(site) : '';
@@ -156,11 +169,10 @@
     }
   }
   function pluggedOptions(site) {
-    if(!sourceTime || catalogError || Date.now()-Date.parse(sourceTime)>60000)return [];
+    if(!catalogIsFresh())return [];
     const guns=connectors(site);
     if(guns.some(g=>g.status==='UNKNOWN') || (site?.id===rivoniaSite.id && !rivoniaGuns.every(([,uid,id])=>guns.some(g=>g.evse_uid===uid && g.connector_id===id))))return [];
-    return guns.filter(g=>payments.preview.plugReport(g) ||
-      (['AVAILABLE','PREPARING'].includes(g.status) && g.vehicle_connection==='CONNECTED'));
+    return guns.filter(g=>payments.station.usable(g) && payments.station.connected(g));
   }
   function recommend(site) {
     if(!autoPick || payments.isStarting() || payments.hasOrder())return;
@@ -249,11 +261,6 @@
       if(page==='wallet' && pendingPaymentReturn)restoreCheckout();
       if(page==='station')recommend(selectedSite());
       if (!manuallySelected && payments.target()) resumeConnector(payments.target());
-      if (scannedPlug && page==='station') {
-        const gun=selectedGun();
-        if (!gun || keyForGun(gun)!==scannedPlug.key || !['AVAILABLE','PREPARING'].includes(gun.status) ||
-            (scannedPlug.pending && gun.vehicle_connection==='DISCONNECTED')) forgetScan();
-      }
     } catch (error) {
       sourceTime = '';
       catalogError = error instanceof ChargeApiError ? error.code : 'FEED_UNREACHABLE';
@@ -314,14 +321,16 @@
     if (!slots.length) return '<p>' + tr('No connectors published for this station.','该场站尚未发布枪口。') + '</p>';
     const tiles = slots.map(({label,gun,physicalLabel}) => {
       const value = gun && keyForGun(gun);
-      const attrs = gun ? ' value="' + esc(value) + '"' + (value === connectorKey ? ' checked' : '') + (payments.preview.session()?' disabled':'') : ' disabled';
+      const attrs = gun ? ' value="' + esc(value) + '"' + (value === connectorKey ? ' checked' : '') : ' disabled';
       const standard = gun?.standard === 'IEC_62196_T2_COMBO' ? 'CCS2' : gun?.standard;
-      const state = gun ? payments.preview.plugReport(gun) || statusLabel(gun.status) : tr('Status unavailable','暂无状态');
+      const connected=payments.station.connected(gun);
+      const available=payments.station.usable(gun);
+      const connection=connected?tr('Plugged in','已插枪'):gun?.vehicle_connection==='DISCONNECTED'?tr('Not connected','未连接'):tr('Awaiting confirmation','待桩端确认');
+      const state=available?connection:gun?statusLabel(gun.status):tr('Status unavailable','暂无状态');
       return '<label class="gun-option"><input type="radio" name="charge-connector"' + attrs + '>' +
         '<span class="gun-tile"><strong>' + label + '</strong><span class="gun-mark" aria-hidden="true"></span>' +
         (standard ? '<span class="gun-type">' + esc([standard,physicalLabel].filter(Boolean).join(' · ')) + '</span>' : '') +
-        '<span class="gun-status" data-status="' + (payments.preview.plugReport(gun)?'AVAILABLE':esc(gun?.status || '')) + '">' + esc(state) +
-        (payments.preview.usable(gun) && payments.preview.connected(gun)?'<small>'+tr('Connected','已连接')+'</small>':'')+'</span></span></label>';
+        '<span class="gun-status" data-status="' + (available?(connected?'AVAILABLE':'WAITING'):esc(gun?.status || '')) + '">' + esc(state) +'</span></span></label>';
     }).join('');
     const instruction=!connectorKey && pluggedOptions(site).length>1 ? '<p class="gun-choice-hint">'+tr('Both cables are plugged in. Choose yours.','两把枪均已插上，请选择你车上的那把。')+'</p>' :
       scannedSiteKey===keyFor(site) && !connectorKey ?
@@ -348,13 +357,21 @@
     if (!site) return backButton() + '<p class="app-card" role="status">' +
       tr('Station details are temporarily unavailable.','暂时无法获取场站详情。') + '</p>';
     const gun = selectedGun(), guns = connectors(site);
-    const connected=gun && (payments.preview.plugReport(gun) || (payments.preview.usable(gun) && payments.preview.connected(gun)));
-    const plug=connected && !payments.preview.preview() ? '<p class="checkout-connected" role="status">✓ '+esc(gunName(gun))+
+    const connected=payments.station.usable(gun) && payments.station.connected(gun);
+    const needsPlug=needsPlugPrompt(gun,site);
+    const guide=needsPlug?'<div class="checkout-plug-guide" id="checkout-plug-guide">'+driverIcon('plug',26)+'<div><strong>'+
+      tr('Plug the charging cable into your vehicle','请将充电枪插入您的车辆')+'</strong><small>'+
+      tr('Once the station confirms the connection, check how you’ll pay and tap Start charging.','桩端确认已插枪后，核对支付方式，再点「开始充电」。')+'</small></div></div>':'';
+    const plug=connected ? '<p class="checkout-connected" role="status">✓ '+esc(gunName(gun))+
       tr(' · plugged in, ready to start',' · 已插枪，待启动')+'</p>' :
-      payments.preview.banner(gun,{loading,refreshed:!!gun && !catalogError && checkedGun===keyForGun(gun),recheck:!!canRecheck(gun),stationStartable:payments.acceptsStationStatus(gun)});
+      payments.station.banner(gun,{loading,refreshed:!!gun && !catalogError && checkedGun===keyForGun(gun)});
     return '<div class="station-checkout"><header>'+backButton()+'<h1>'+esc(site.name || tr('Charging station','充电场站'))+'</h1></header>'+
-      '<section class="app-card rec-card station-connectors">'+gunPicker(site,guns)+plug+recheckPanel(gun)+
+      '<section class="app-card rec-card station-connectors">'+guide+gunPicker(site,guns)+plug+
       (gun ? tariffDetails(gun.tariff) : '')+'</section>'+payments.card(gun,true)+'</div>';
+  }
+  function needsPlugPrompt(gun,site) {
+    if(gun)return payments.station.usable(gun) && !payments.station.connected(gun);
+    return connectors(site).some(payments.station.usable) && !pluggedOptions(site).length;
   }
   function scanRecovery() {
     if(!scanIssue)return {};
@@ -375,7 +392,7 @@
   function browse() {
     if (page === 'home') {
       const order=homeOrder();
-      return driverHome({tr,esc,locations,site:selectedSite(),loading,catalogError,configured:!!AFE_BASE_URL,sourceTime,
+      return driverHome({tr,esc,locations,site:selectedSite(),loading,catalogError,configured:!!AFE_BASE_URL,fresh:catalogIsFresh(),
         driver:account.homeSummary(),returnOrder:order ? {id:order.id,gun:gunName(order.target),location:sessionLocation(order.target)} : null,
         plugged:pluggedOptions(selectedSite()).map(gunName)});
     }
@@ -391,7 +408,7 @@
     return screen;
   }
   function render() {
-    payments.preview.syncOwner();
+    payments.station.syncOwner();
     account.paintVerification?.();
     const banner=document.getElementById('connection-banner');
     const incident=document.getElementById('session-error-banner');
@@ -410,7 +427,7 @@
     const owner=account.owner();
     if(homeOwner && owner!==homeOwner){
       homeView.replaceChildren();homeScroll=0;homeView.scrollTop=0;lastContent='';
-      resetHomeView();homeMapInteractive=false;syncDriverMap(null,tr,locations,stationSheet.open);
+      nearbyStations.close();resetHomeView();homeMapInteractive=false;syncDriverMap(null,tr,locations,stationSheet.open);
     }
     homeOwner=owner;
     const onHome=page==='home',view=onHome?homeView:pageView;
@@ -436,41 +453,58 @@
     if(page==='orders')account.syncOrderMeter(view);
     if(onHome)syncHomeMap(homeView,tr,locations,stationSheet.open,!samePage);
     stationSheet.update();
+    nearbyStations.update();
     const walletTab=page==='wallet' || page==='wallet-refunds';
     const nav = driverNav(tr,walletTab?'wallet':['history-detail','order-info','invoice'].includes(page)?'orders':account.handles(page) && page!=='orders'?'profile':page);
     if (lastNav !== nav) { navRoot.innerHTML = nav; lastNav = nav; }
     const gun=selectedGun();
     const dock=document.getElementById('station-action');
-    const footer=page!=='station'?'':payments.hasDispatch()?payments.sessionFooter():scannedPlug?.pending?
-      '<button type="button" disabled class="station-primary">'+tr('Waiting for the charger…','等待充电桩确认…')+'</button>':
-      payments.footer(gun,canRecheck(gun) && scannedPlug.reported && !scannedPlug.checking);
+    if(page==='scan'){
+      const note=view.querySelector('[data-scan-message]');
+      if(billingCheck && note){note.dataset.billing='true';note.textContent=tr('Checking your bills…','正在核对账单…');}
+      else if(note?.dataset.billing){delete note.dataset.billing;note.textContent='';}
+    }
+    const footer=page!=='station'?'':payments.hasDispatch()?payments.sessionFooter():billingCheck?
+      '<button type="button" class="station-primary" disabled aria-busy="true">'+tr('Checking bills…','正在核对账单…')+'</button>':
+      account.wallet()?.has_overdue_orders && gun && payments.station.connected(gun)?
+      '<span class="dock-hint">'+tr('Outstanding charging bill','有待支付的充电账单')+'</span><button type="button" class="station-primary" data-act="overdue-check">'+tr('Start charging','开始充电')+'</button>':
+      payments.footer(gun,needsPlugPrompt(gun,selectedSite()));
     if(lastFooter!==footer){dock.innerHTML=footer;lastFooter=footer;}
     dock.hidden=!footer;
     const overlay=document.getElementById('charge-progress');
     overlay.hidden=!(page==='station' && payments.isStarting());
-    if(!overlay.hidden)overlay.querySelector('strong').textContent=payments.preview.preview()?tr('Starting demo charging…','正在模拟启动充电…'):tr('Submitting start for '+gunName(gun)+'…','正在提交 '+gunName(gun)+' 启动请求…');
+    if(!overlay.hidden)overlay.querySelector('strong').textContent=tr('Submitting start for '+gunName(gun)+'…','正在提交 '+gunName(gun)+' 启动请求…');
     root.closest('.app-root').inert=!overlay.hidden;
     payments.syncWaitView();
   }
   function navigate(next, push = true) {
     if (!tabPages.has(next) && !account.handles(next) && !['station','report'].includes(next)) return;
     next=account.target(next);
+    const resumeScan=scanAfterLogin && account.owner() && ['login','register'].includes(page) && ['home','station','profile'].includes(next)?scanAfterLogin:null;
+    if(resumeScan)next='scan';
     if(next==='wallet' && account.active() && restoreCheckout())return;
     if (next !== page && push) history.pushState({afeView:next,stationKey,connectorKey},'');
     const changed=page!==next;
-    if(changed && page==='home')resetHomeView();
+    if(changed){
+      billingCheck=null;
+      if(admissionDialog.open)admissionDialog.close();
+      if(!['login','register','forgot','reset'].includes(next))scanAfterLogin=null;
+    }
+    if(changed && page==='home'){nearbyStations.close();resetHomeView();}
     if(changed)launchAtStation=false;
     if(changed && page==='scan'){scanIssue=null;pendingScan=null;}
     if(changed)checkedGun='';
-    if(changed && page==='station'){scannedSiteKey='';forgetScan();payments.resetCredit();payments.preview.leave();}
+    if(changed && page==='station'){scannedSiteKey='';forgetScan();payments.resetCredit();payments.station.closeSheet();}
     page = next;
     if(changed) account.enter(next);
     render();
+    if(resumeScan)showCode(resumeScan.raw,root.querySelector('[data-scan-message]'),resumeScan.fromCamera);
     if(changed && next==='station' && !payments.hasDispatch() && (!sourceTime || Date.now()-Date.parse(sourceTime)>8000))void refreshSites();
   }
   function showCode(raw, feedback = root.querySelector('[data-scan-message]'), fromCamera=false) {
     if (!feedback) return;
     pendingScan = null;
+    if(billingCheck && billingCheck.key!==raw)billingCheck=null;
     if (loading && !sourceTime) {
       pendingScan = {raw,fromCamera};
       feedback.textContent = tr('Code received. Looking up the connector…','已读到编号，正在查询枪口…');
@@ -478,14 +512,19 @@
     }
     const match = driverResolveCode(raw,locations);
     if (match.kind === 'report' && !AFE_BASE_URL) return navigate('report');
-    if (match.kind === 'station' && sourceTime && !catalogError) return openStation(locations[match.siteIndex],true);
+    if (match.kind === 'station' && sourceTime && !catalogError){
+      const site=locations[match.siteIndex];
+      return afterScan(raw,fromCamera,()=>openStation(site,true));
+    }
     if (match.kind === 'connector' && sourceTime && !catalogError) {
       const site = locations[match.siteIndex];
       const gun = connectors(site).find(g => g.evse_uid === match.evseUid && g.connector_id === match.connectorId);
       if (gun) {
-        payments.releaseClosed(); autoPick=false; manuallySelected = true; chooseSite(site); connectorKey = keyForGun(gun);
-        if (fromCamera) rememberScan(gun); else forgetScan();
-        return navigate('station');
+        return afterScan(raw,fromCamera,()=>{
+          payments.releaseClosed(); autoPick=false; manuallySelected = true; chooseSite(site); connectorKey = keyForGun(gun);
+          if (fromCamera) rememberScan(gun); else forgetScan();
+          navigate('station');
+        });
       }
     }
     const id = raw.trim();
@@ -502,7 +541,6 @@
   }
   document.querySelector('#session-error-banner button').addEventListener('click',()=>payments.dismissIncident());
   root.addEventListener('change', event => {
-    if(page==='station' && event.target.matches('[data-stop-target],[data-station-vehicle],[data-station-credit],[data-charge-card],input[name="charge-connector"]'))cancelPlugStart();
     if(event.target.matches('[data-stop-target]')){payments.chooseStopTarget(event.target.value,selectedGun());return;}
     if(event.target.matches('[data-station-credit]')){payments.selectCredit(event.target.checked,selectedGun());return;}
     if(event.target.matches('[data-station-vehicle]')){payments.chooseVehicle(event.target.value);return;}
@@ -525,6 +563,8 @@
       event.preventDefault();
       driverStopCamera();
       showCode(event.target.elements.code.value);
+    } else if(['checkout','wallet-start','card-start'].includes(event.target.dataset.form)){
+      event.preventDefault();void afterBillingCheck(()=>payments.submitForm(event,selectedGun()));
     } else payments.submitForm(event,selectedGun());
   });
   root.addEventListener('click', event => {
@@ -534,7 +574,7 @@
     if (control.dataset.page) return navigate(control.dataset.page);
     if (control.dataset.scanSite && page==='scan') {
       const site=locations.find(s=>keyFor(s)===control.dataset.scanSite);
-      if(site && !catalogError)openStation(site,true);
+      if(site && !catalogError)afterScan(site.id,false,()=>openStation(site,true));
       return;
     }
     if (control.dataset.mapInfo) return stationSheet.open(control.dataset.mapInfo,control);
@@ -546,6 +586,7 @@
     }
     switch (control.dataset.act) {
       case 'home-map-mode': homeMapInteractive=!homeMapInteractive;render();root.querySelector('[data-act="home-map-mode"]')?.focus({preventScroll:true});return;
+      case 'nearby-stations': return nearbyStations.open(control);
       case 'home-distance': return requestHomeDistance(render);
       case 'return-charge': return void returnToCharge(control.dataset.id);
       case 'rescan-closed':
@@ -559,7 +600,6 @@
         if(scanIssue){scanIssue=null;render();}
         root.querySelector('[data-scan-message]').textContent = '';
         return void driverScanCamera({root,tr,onCode:(raw,feedback)=>showCode(raw,feedback,true)});
-      case 'recheck-plug': return void recheckPlug(false);
       case 'refresh-gun': {
         const gun=selectedGun();
         if(page==='station' && gun){checkedGun=keyForGun(gun);void refreshSites();}
@@ -568,18 +608,23 @@
       case 'refresh-scan':
         if(scanIssue?.retry)pendingScan=scanIssue.retry;
         return void refreshSites();
-      case 'cancel-plug-check': return cancelPlugStart();
       case 'stop-camera': return driverStopCamera();
       case 'refresh':
         void refreshSites(); void payments.loadCapability(); void payments.loadCommands(); return;
-      default: cancelPlugStart();payments.action(control.dataset.act,selectedGun());
+      default: stationAction(control.dataset.act);
     }
   });
   document.getElementById('station-action').addEventListener('click',e=>{
     const b=e.target.closest('button[data-act]');
     if(!b || b.disabled || page!=='station')return;
-    if(b.dataset.act==='verify-then-start')void recheckPlug(true);
-    else payments.action(b.dataset.act,selectedGun());
+    if(b.dataset.act==='overdue-check'){
+      const selection=payments.selectionKey();
+      void afterBillingCheck(async()=>{
+        await account.loadWallet();
+        if(page==='station' && !document.hidden && selection===payments.selectionKey())payments.action('station-start',selectedGun());
+      });return;
+    }
+    stationAction(b.dataset.act);
   });
   navRoot.addEventListener('click', event => {
     const tab = event.target.closest('button[data-page]');
@@ -614,7 +659,6 @@
     .then(async()=>{
       if(account.active())await payments.finishReturn(resumeConnector);
       if(launchAtStation && page==='home' && payments.closedOrderId())payments.releaseClosed();
-      if(launchAtStation && page==='home' && locations.length===1 && !document.hidden && !homeOrder() && !payments.hasOrder() && pluggedOptions(selectedSite()).length)openStation(selectedSite());
       render();
     });
   function pollCatalog(){
@@ -623,12 +667,11 @@
   }
   setInterval(pollCatalog,8000);
   window.addEventListener('afe-connectivity',()=>{
-    if(!AFEMobile.online())cancelPlugStart();
-    else if(!document.hidden){pollCatalog();if(page==='home' && account.active())void account.loadOrders();}
+    if(AFEMobile.online() && !document.hidden){pollCatalog();if(page==='home' && account.active())void account.loadOrders();}
     render();
   });
   document.addEventListener('visibilitychange',()=>{
-    if(document.hidden)cancelPlugStart();
+    if(document.hidden){billingCheck=null;}
     else {
       pollCatalog();
       if(page==='home' && account.active())void account.loadOrders();

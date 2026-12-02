@@ -13,20 +13,55 @@ function ordersDashboard({root,tr,esc,render,api,owner,getPage,sessionLocation,g
     PAYMENT_REQUIRED:['Payment due','待支付'],NOT_STARTED:['Not started','待启动'],UNVERIFIED:['Awaiting verification','待核对']};
   let uid='',range='7d',from='',to='',sort='latest',metric='summary',revision=0,liveRevision=0,timer;
   let report=null,rows=[],cursor=null,more=false,failed=false,moreError=false,dateDialog=null;
+  let unpaidOwner='',unpaidTotal=null,walletOverdue=0,unpaidPages=1;
   let current=null,live=null,liveError=false,grant=null,selectedDetail=null;
   const money=n=>Number.isSafeInteger(n)?'R '+(n/100).toFixed(2):'—';
   const energy=n=>Number.isFinite(n)?String(Number(n.toFixed(3)))+' kWh':'—';
-  const label=o=>tr(...(labels[o.status] || labels.UNVERIFIED));
+  const unpaid=o=>o.payment_status==='UNPAID' || ((o.settlement || o.status)==='PAYMENT_REQUIRED' && o.outstandingCents>0);
+  const label=o=>unpaid(o)?tr('Unpaid','待支付'):tr(...(labels[o.status] || labels.UNVERIFIED));
+  const badge=o=>'<span'+(unpaid(o)?' class="order-unpaid-badge"':'')+'>'+label(o)+'</span>';
   const station=o=>esc(sessionLocation(o.target) || tr('Charging station','充电站'));
   const datetime=o=>esc(new Date(o.createdAt).toLocaleString(tr('en-ZA','zh-CN'),{dateStyle:'medium',timeStyle:'short',timeZone:'Africa/Johannesburg'}));
   const act=(name,text,id='')=>'<button type="button" class="text-action" data-account="'+name+'" data-id="'+esc(id)+'">'+text+'</button>';
   const visible=()=>!!uid && uid===owner() && getPage()==='orders';
+  const unpaidView=()=>!!owner() && owner()===unpaidOwner;
+  function showUnpaid(){unpaidOwner=owner();if(visible())enter();}
   function leave(){++revision;++liveRevision;clearTimeout(timer);grant=null;dateDialog?.close();}
   function enter(){
     leave();
     if(uid!==owner()){uid=owner();range='7d';from='';to='';sort='latest';metric='summary';selectedDetail=null;}
-    rows=[];report=null;current=null;live=null;liveError=false;
-    if(visible()){void load(range);void pollCurrent();}
+    rows=[];report=null;current=null;live=null;liveError=false;unpaidTotal=null;walletOverdue=0;unpaidPages=1;cursor=null;failed=false;more=false;moreError=false;
+    if(visible()){
+      if(unpaidView())void loadUnpaid();
+      else {void load(range);void pollCurrent();}
+    }
+  }
+  async function loadUnpaid(append=false){
+    if(!visible() || !unpaidView() || (append && (!cursor || more)))return;
+    const version=++revision;
+    clearTimeout(timer);more=append;moreError=false;failed=false;render();
+    try{
+      const keep=new Map((append?rows:[]).map(order=>[order.id,order]));
+      let after=append?cursor:null,read=0,page;
+      // Refresh previously expanded pages together so the list does not shrink mid-scroll.
+      do{
+        page=await api('/me/orders/unpaid'+(after?'?after='+encodeURIComponent(after):''));
+        if(version!==revision || !visible() || !unpaidView())return;
+        if(!Array.isArray(page.orders) || page.currency!=='ZAR' || !Number.isSafeInteger(page.totalOverdueCents) || page.totalOverdueCents<0)throw Error();
+        for(const order of page.orders)if(unpaid(order))keep.set(order.id,order);
+        after=page.next;read++;
+      }while(!append && after && read<unpaidPages);
+      rows=[...keep.values()];unpaidPages=append?unpaidPages+1:read;
+      unpaidTotal=page.totalOverdueCents;walletOverdue=page.walletOverdueCents || 0;cursor=after;
+    }catch{
+      if(version!==revision)return;
+      if(append)moreError=true;else {failed=true;rows=[];cursor=null;unpaidTotal=null;walletOverdue=0;}
+    }finally{
+      if(version===revision && visible() && unpaidView()){
+        more=false;render();
+        if(!document.hidden && AFEMobile.online() && rows.some(o=>o.settlement==='PAYMENT_PENDING'))timer=setTimeout(()=>loadUnpaid(),15000);
+      }
+    }
   }
   function query(){
     const params=new URLSearchParams({range});
@@ -65,6 +100,7 @@ function ordersDashboard({root,tr,esc,render,api,owner,getPage,sessionLocation,g
   async function pollCurrent(){
     clearTimeout(timer);
     if(!visible() || document.hidden || !AFEMobile.online())return;
+    if(unpaidView())return loadUnpaid();
     const version=++liveRevision,valid=()=>version===liveRevision && visible();
     let refreshHistory=false;
     try{
@@ -109,12 +145,13 @@ function ordersDashboard({root,tr,esc,render,api,owner,getPage,sessionLocation,g
   window.addEventListener('afe-connectivity',()=>{
     if(!visible())return;
     ++liveRevision;clearTimeout(timer);
-    if(AFEMobile.online() && !document.hidden){void pollCurrent();void load(range,true);}
+    if(AFEMobile.online() && !document.hidden){void pollCurrent();if(!unpaidView())void load(range,true);}
   });
   const facts=o=>'<dl class="order-facts"><div><dt>'+tr('Energy delivered','充入电量')+'</dt><dd>'+energy(o.energyKwh)+'</dd></div><div><dt>'+
     tr('Amount charged','实际扣费')+'</dt><dd>'+money(o.paidCents)+'</dd></div></dl>';
   function historyRow(o){
-    return '<article class="app-card history-order"><header><h3>'+station(o)+'</h3><span>'+label(o)+'</span></header><time>'+datetime(o)+'</time>'+facts(o)+
+    return '<article class="app-card history-order"><header><h3>'+station(o)+'</h3>'+badge(o)+'</header><time>'+datetime(o)+'</time>'+facts(o)+
+      (unpaid(o)?'<p class="order-unpaid-amount">'+tr('Outstanding','待支付金额')+' <strong>'+money(o.outstandingCents)+'</strong></p>':'')+
       (o.useTestCredit && Number.isSafeInteger(o.fundedCents)?'<small>'+tr('Paid from test credit','试充额度抵扣')+' '+money(o.fundedCents)+'</small>':'')+
       act('history-order',tr('View order','查看订单'),o.id)+'</article>';
   }
@@ -188,6 +225,10 @@ function ordersDashboard({root,tr,esc,render,api,owner,getPage,sessionLocation,g
   }
   function action(op,id){
     if(!visible())return;
+    if(op==='orders-unpaid')return showUnpaid();
+    if(op==='orders-all'){unpaidOwner='';return enter();}
+    if(op==='orders-unpaid-refresh')return loadUnpaid();
+    if(op==='orders-unpaid-more')return loadUnpaid(true);
     if(op==='orders-more')return loadMore();
     if(op==='orders-range')return load(range);
     if(op==='orders-dates')return openDates();
@@ -277,6 +318,16 @@ function ordersDashboard({root,tr,esc,render,api,owner,getPage,sessionLocation,g
     return heading+'<div class="oi-chart"><div class="oi-scale"><small>'+value(max)+'</small><small>0</small></div><div class="oi-plot" role="group" aria-label="'+tr('Select a period to see its orders','选择图中的日期查看订单')+'">'+bars+'</div></div>';
   }
   function screen(){
+    if(unpaidView()){
+      const balances=unpaidTotal!==null?'<p class="order-unpaid-amount">'+tr('Total outstanding','总欠费')+' <strong>'+money(unpaidTotal)+'</strong></p>':'';
+      const listing=failed?'<p class="oi-message" role="alert">'+tr('Could not load unpaid bills.','暂时无法读取待支付账单。')+act('orders-unpaid-refresh',tr('Retry','重试'))+'</p>':
+        unpaidTotal===null?'<p class="oi-message" role="status">'+tr('Loading unpaid bills…','正在读取待支付账单…')+'</p>':
+        rows.length?'<div class="oi-records">'+rows.map(historyRow).join('')+'</div>':unpaidTotal===0?'<p class="oi-no-orders">'+tr('No unpaid bills.','目前没有待支付账单。')+'</p>':'';
+      return '<div class="orders-dashboard">'+act('orders-all','‹ '+tr('All orders','全部订单'))+'<h1>'+tr('Unpaid orders','待支付订单')+'</h1>'+balances+listing+
+        (walletOverdue>0?'<button type="button" class="rec-refresh" data-page="wallet">'+tr('Top up wallet to cover','前往钱包充值以补缴')+' '+money(walletOverdue)+'</button>':'')+
+        (moreError?'<p role="alert">'+tr('Could not load the next page.','暂时无法读取下一页。')+'</p>':'')+
+        (cursor?'<button type="button" class="rec-refresh" data-account="orders-unpaid-more"'+(more?' disabled':'')+'>'+tr('Load more','加载更多')+'</button>':'')+'</div>';
+    }
     const options=ranges.map(([key,en,zh])=>'<option value="'+key+'"'+(range===key?' selected':'')+'>'+tr(en,zh)+'</option>').join('');
     const selected=range==='custom'?'<option value="custom" selected>'+esc(rangeText(from,to))+'</option>':'';
     const rangeFilter='<label class="oi-pill oi-period"><select data-oi-range aria-label="'+tr('Statistics period','统计时段')+'">'+options+selected+
@@ -292,20 +343,20 @@ function ordersDashboard({root,tr,esc,render,api,owner,getPage,sessionLocation,g
     if(report && !records)records='<div class="oi-no-orders">'+driverIcon('plug',28)+'<p>'+tr('No orders in this period','这段时间没有订单')+'</p></div>';
     const panel=failed?'<div class="oi-message" role="alert">'+tr('Could not load orders.','暂时无法读取订单。')+act('orders-range',tr('Retry','重试'))+'</div>':
       !report?'<div class="oi-message" role="status">'+tr('Loading orders…','正在读取订单…')+'</div>':metric==='summary'?overview():trend();
-    return '<div class="orders-dashboard"><h1>'+tr('Charging insights','充电统计')+'</h1>'+pinned()+'<div class="oi-period-row">'+rangeFilter+'</div>'+
+    return '<div class="orders-dashboard"><h1>'+tr('Charging insights','充电统计')+'</h1>'+pinned()+'<div class="oi-period-row">'+rangeFilter+act('orders-unpaid',tr('Unpaid orders','待支付订单'))+'</div>'+
       '<section class="oi-panel" aria-label="'+tr('Charging statistics','充电数据')+'">'+panel+'</section>'+tabs+
       '<section class="oi-history"><h2>'+driverIcon('clock',21)+tr('Charge history','充电记录')+'</h2>'+historyControls+
       '<p class="oi-zone">'+tr('By order start date · South African time (UTC+2)','按订单发起日统计 · 南非时间（UTC+2）')+'</p>'+
       (records?'<div class="oi-records">'+records+'</div>':'')+(moreError?'<p role="alert">'+tr('Could not load the next page.','暂时无法读取下一页。')+'</p>':'')+
       (cursor?'<button type="button" class="rec-refresh" data-account="orders-more"'+(more?' disabled':'')+'>'+tr(more?'Loading…':'Load more',more?'正在读取…':'加载更多')+'</button>':'')+'</section></div>';
   }
-  return {enter,leave,action,screen,syncOrderMeter,current:()=>current,
+  return {enter,leave,showUnpaid,action,screen,syncOrderMeter,current:()=>current,
     select(id){selectedDetail=uid===owner()?rows.find(o=>o.id===id):null;return !!selectedDetail;},
     selected:()=>uid===owner()?selectedDetail:null,
     detail:(detail=(uid===owner()?selectedDetail:null),paymentPanel='')=>detail && '<button class="text-action" data-page="orders">‹ '+tr('Orders','订单')+'</button><h1>'+tr('Order details','订单详情')+'</h1><section class="app-card rec-card">'+
-      '<h2>'+station(detail)+'</h2><p>'+datetime(detail)+' · '+label(detail)+'</p>'+facts(detail)+(Number.isSafeInteger(detail.costCents)?'<p>'+tr('Final bill','最终账单')+' '+money(detail.costCents)+'</p>':'')+(detail.useTestCredit && Number.isSafeInteger(detail.fundedCents)?
+      '<h2>'+station(detail)+'</h2><p>'+datetime(detail)+' · '+badge(detail)+'</p>'+facts(detail)+(Number.isSafeInteger(detail.costCents)?'<p>'+tr('Final bill','最终账单')+' '+money(detail.costCents)+'</p>':'')+(detail.useTestCredit && Number.isSafeInteger(detail.fundedCents)?
       '<p>'+tr('Paid from test credit','试充额度抵扣')+' '+money(detail.fundedCents)+'</p>':'')+
-      (detail.shortfallCents || detail.outstandingCents?'<p>'+tr('Outstanding balance','本单待补金额')+' '+money(detail.shortfallCents || detail.outstandingCents)+'</p>':'')+
+      ((detail.outstandingCents??detail.shortfallCents)>0?'<p>'+tr('Outstanding balance','本单待补金额')+' '+money(detail.outstandingCents??detail.shortfallCents)+'</p>':'')+
       (detail.operatorReviewCents?'<p>'+tr('Pending operator review','待运营核对差额')+' '+money(detail.operatorReviewCents)+'</p>':'')+
       (detail.session_error?'<p class="order-incident">'+tr('Charging was interrupted at the charger.','桩端异常断开，充电已中断。')+'</p>':'')+
       (detail.stopCondition?'<p>'+tr('Automatic stop target','自动停充目标')+' · '+

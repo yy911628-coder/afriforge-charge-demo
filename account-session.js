@@ -4,7 +4,23 @@ const AFEAuth = (() => {
   let timer, session;
   function read(store) { try {return JSON.parse(store.getItem(key));} catch {return null;} }
   function clearPrivate() { try {sessionStorage.removeItem('afe.email-verification.v2.'+AFE_BASE_URL);sessionStorage.removeItem(payKey);sessionStorage.removeItem('afe.start-wait.'+AFE_BASE_URL);sessionStorage.removeItem('afe.intent.'+AFE_BASE_URL);sessionStorage.removeItem('afe.production.payment.v1.'+AFE_BASE_URL);} catch {} }
-  function valid(s) {return typeof s?.token==='string' && /^[\w-]+\.[\w-]+\.[\w-]+$/.test(s.token) && Number.isFinite(s.expiresAt) && s.expiresAt>Date.now();}
+  const previewToken=/^preview\.[a-f0-9]{32}\.driver$/;
+  function valid(s) {return typeof s?.token==='string' && !previewToken.test(s.token) && /^[\w-]+\.[\w-]+\.[\w-]+$/.test(s.token) && Number.isFinite(s.expiresAt) && s.expiresAt>Date.now();}
+  // The retired preview used a temporary identity keyed to the web origin, separately from the live backend.
+  function discardPreviewSession(){
+    sessionStorage.removeItem('afe-preview-plug');
+    const origin=location.origin,previewKey='afe.driver.v1.'+origin;
+    for(const store of [sessionStorage,localStorage]){
+      let old;
+      try{old=JSON.parse(store.getItem(previewKey));}catch{continue;}
+      if(!previewToken.test(old?.token))continue;
+      store.removeItem(previewKey);
+      if(store===sessionStorage){
+        for(const prefix of ['afe.production.payment.v2.','afe.start-wait.','afe.intent.'])store.removeItem(prefix+origin);
+      }
+    }
+    localStorage.removeItem('afe.charge.preference.'+origin+'.v68-test-driver');
+  }
   function end() {
     clearTimeout(timer);session=null;clearPrivate();
     localStorage.removeItem(key);sessionStorage.removeItem(key);localStorage.setItem(signedOut,'yes');
@@ -19,6 +35,7 @@ const AFEAuth = (() => {
     (remember?localStorage:sessionStorage).setItem(key,JSON.stringify(next));
     localStorage.removeItem(signedOut);session=next;schedule();
   }
+  discardPreviewSession();
   const saved=read(sessionStorage) || read(localStorage);
   if(valid(saved)){session=saved;schedule();}
   else if(saved){clearPrivate();localStorage.removeItem(key);sessionStorage.removeItem(key);localStorage.setItem(signedOut,'yes');}

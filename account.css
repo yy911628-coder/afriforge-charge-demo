@@ -43,6 +43,12 @@
 .history-order header {display:flex;gap:.5rem;align-items:baseline;justify-content:space-between}
 .history-order header h3 {margin:0;font-size:1rem}
 .history-order header span {flex:none;font-size:.8rem;color:var(--green-deep)}
+.order-unpaid-badge,.orders-dashboard .history-order header .order-unpaid-badge {display:inline-block;padding:.22rem .65rem;border-radius:99px;background:var(--unpaid-bg,#feecee);color:var(--unpaid-ink,#9d1d34);font-size:.8rem;font-weight:750}
+.order-unpaid-amount {margin:.4rem 0;color:#982139;font-variant-numeric:tabular-nums}
+html[data-theme="dark"] .order-unpaid-badge {--unpaid-bg:#482631;--unpaid-ink:#ffc8d1}
+html[data-theme="dark"] .order-unpaid-amount {color:#ffc8d1}
+.orders-dashboard .oi-period-row {align-items:center;justify-content:space-between;gap:.5rem;flex-wrap:wrap}
+.oi-period-row [data-account="orders-unpaid"] {min-height:44px}
 .order-facts {grid-template-columns:repeat(2,minmax(0,1fr))}
 .history-order .text-action {justify-self:start;min-height:44px}
 .orders-current:focus-visible,.order-ranges button:focus-visible,.start-cancel-dialog button:focus-visible {outline:3px solid var(--green);outline-offset:2px}

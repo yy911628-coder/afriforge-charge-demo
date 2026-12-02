@@ -39,7 +39,7 @@ function productionPayments({tr, esc, pair, render, getAccount, getGun, onStatio
   const key = 'afe.production.payment.v2.' + AFE_BASE_URL;
   let fundingChoice='', selectedCardId=null, selectedVehicle='', starting=false, linking=false;
   let testCreditChoice='', menuOpen=false, cardsOpen=false, preferenceOwner=null;
-  const preview=stationExperience({tr,esc,render,getAccount,onLinked:id=>{fundingChoice='card';selectedCardId=id;}});
+  const station=stationExperience({tr,getAccount});
   let current = null, capability = null, receipt = null, busy = false, error = '', checkingAccess = false;
   let capabilityError = '', signedReturnIntent = null, returnEvidence = null;
   const commands=productionCommands({tr,esc,pair,render,password,getOrder:()=>current,getPayment:()=>receipt,targetValid,acceptsStationStatus,sessionLocation,gunName,onStation,
@@ -170,7 +170,7 @@ function productionPayments({tr, esc, pair, render, getAccount, getGun, onStatio
   async function checkout(gun, vehicleId, confirmedAmount, saveCard, cardId) {
     if(stopDraft(gun)){error='HOSTED_STOP_TARGET_UNAVAILABLE';render();return;}
     if (current || busy || !capability || !commands.permitsCheckout(gun) || !gun || gun.standard !== 'IEC_62196_T2_COMBO' ||
-        !preview.usable(gun) || gun.vehicle_connection!=='CONNECTED' || !targetValid(gun)) return;
+        !station.usable(gun) || gun.vehicle_connection!=='CONNECTED' || !targetValid(gun)) return;
     if (capability.amount !== confirmedAmount) { error = 'PAYMENT_AMOUNT_CHANGED'; render(); return; }
     const target = Object.fromEntries(targetFields.map(k => [k,gun[k]]));
     const intentKey='afe.intent.'+AFE_BASE_URL;
@@ -217,12 +217,12 @@ function productionPayments({tr, esc, pair, render, getAccount, getGun, onStatio
       (credit?.remainingCents>info.minimumCents && credit.canFundCharge===false));
   }
   function acceptsStationStatus(gun){
-    return !preview.preview() && gun?.reportsPlugOnReserved===true && ['AVAILABLE','RESERVED'].includes(gun.status);
+    return station.stationPlugged(gun);
   }
   async function startFunded(gun,vehicleId,funding,cardId=null){
     const account=getAccount();
-    if(busy || current || !vehicleId || preview.preview() || (funding==='wallet'?!walletReady(gun):!account.wallet()?.cardDirectEnabled || !account.savedCards().some(card=>card.direct && card.id===cardId)) || !commands.permitsCheckout(gun) ||
-       !(acceptsStationStatus(gun) || (preview.usable(gun) && preview.connected(gun))) || gun.tariff?.status!=='verified')return;
+    if(busy || current || !vehicleId || (funding==='wallet'?!walletReady(gun):!account.wallet()?.cardDirectEnabled || !account.savedCards().some(card=>card.direct && card.id===cardId)) || !commands.permitsCheckout(gun) ||
+       !station.usable(gun) || !station.connected(gun) || gun.tariff?.status!=='verified')return;
     const target=Object.fromEntries(targetFields.map(k=>[k,gun[k]])),key='afe.intent.'+AFE_BASE_URL;
     const useTestCredit=funding==='wallet' && usingCredit(gun);
     const limit=stopTargets.get(stopDraft(gun));
@@ -261,36 +261,34 @@ function productionPayments({tr, esc, pair, render, getAccount, getGun, onStatio
     fundingChoice=['wallet','card'].includes(pref?.funding)?pref.funding:(getAccount().savedCards().some(c=>c.direct)?'card':'wallet');
   }
   function rememberFunding(){
-    if(!preferenceOwner || preview.preview())return;
+    if(!preferenceOwner)return;
     try{localStorage.setItem('afe.charge.preference.'+AFE_BASE_URL+'.'+preferenceOwner,JSON.stringify({funding:fundingChoice,card:selectedCardId}));}catch{}
   }
   function realCard(){
     const choices=getAccount().savedCards().filter(c=>c.direct);
     return choices.find(c=>c.id===selectedCardId) || (!selectedCardId && choices.length===1 ? choices[0] : null);
   }
-  function demoCard(){return preview.cards().find(c=>c.id===selectedCardId);}
   function chooseCard(id){
-    const sample=preview.cards().find(c=>c.id===id);
-    if(sample){preview.enable();selectedCardId=sample.id;}
-    else if(getAccount().savedCards().some(c=>c.direct && c.id===id)){preview.leave();selectedCardId=id;}
+    if(!getAccount().savedCards().some(c=>c.direct && c.id===id))return;
+    selectedCardId=id;
     cardsOpen=false;menuOpen=false;rememberFunding();render();
   }
   async function bindCard(){
-    if(linking || starting || current || preview.session())return;
+    if(linking || starting || current || !getAccount().active())return;
     const account=getAccount(),target=getGun(),owner=account.owner();
     linking=true;
     try{
-      if(account.active() && !account.wallet() && !preview.preview())await account.loadWallet();
+      if(account.active() && !account.wallet())await account.loadWallet();
       if(!onStation() || owner!==account.owner() || fundingChoice!=='card' ||
          targetFields.some(k=>target?.[k]!==getGun()?.[k]))return;
-      preview.showBinding(preview.preview() || !account.wallet()?.cardDirectEnabled);
+      if(account.wallet()?.cardDirectEnabled===true)station.showBinding();
     }finally{linking=false;}
   }
   function fundingPicker(gun){
     syncPreference();
-    const account=getAccount(),info=account.wallet(),isDemo=preview.preview(),credit=eligibleCredit(gun),onCredit=usingCredit(gun);
-    const cards=[...account.savedCards().filter(c=>c.direct),...preview.cards()];
-    const card=isDemo?demoCard():realCard(),wallet=fundingChoice==='wallet';
+    const account=getAccount(),info=account.wallet(),credit=eligibleCredit(gun),onCredit=usingCredit(gun);
+    const cards=account.savedCards().filter(c=>c.direct);
+    const card=realCard(),wallet=fundingChoice==='wallet';
     const money=n=>'R'+(n/100).toLocaleString('en-GB',{minimumFractionDigits:2,maximumFractionDigits:2});
     const link=(act,label)=>'<button type="button" class="text-action" data-act="'+act+'">'+label+'</button>';
     const accountLink=(act,label)=>'<button type="button" class="text-action" data-account="'+act+'">'+label+'</button>';
@@ -302,14 +300,13 @@ function productionPayments({tr, esc, pair, render, getAccount, getGun, onStatio
     if(menuOpen){
       html+='<div class="funding-options" role="group" aria-label="'+tr('Choose payment method','选择支付方式')+'">'+
         ['wallet','card'].map(method=>{
-          const ready=method!==fundingChoice && (method!=='card' || cards.length===1) && !isDemo && fundingReady(gun,method) && (preview.connected(gun)||acceptsStationStatus(gun));
-          const label=ready?startLabel(method,gun):method==='wallet'?tr('Wallet','钱包'):tr('Bank card','银行卡');
-          const source=ready && method==='card' && card?' · '+esc(card.last4):ready && method==='wallet' && onCredit?' · '+tr('Test credit','试充额度'):'';
-          return '<button type="button" class="rec-refresh" data-act="'+(ready?'pay-':'fund-')+method+'" aria-pressed="'+(method===fundingChoice)+'">'+label+source+'</button>';
+          const label=method==='wallet'?tr('Wallet','钱包'):tr('Bank card','银行卡');
+          const source=method==='card' && card?' · '+esc(card.last4):method==='wallet' && onCredit?' · '+tr('Test credit','试充额度'):'';
+          return '<button type="button" class="rec-refresh" data-act="fund-'+method+'" aria-pressed="'+(method===fundingChoice)+'">'+label+source+'</button>';
         }).join('')+'</div>';
       if(cards.length || !wallet)html+=link('manage-cards',tr('Choose or link a card','选卡或绑卡'));
     }
-    if(!account.active() && !isDemo)return html+accountLink('station-login',tr('Sign in to charge','登录后充电'));
+    if(!account.active())return html+accountLink('station-login',tr('Sign in to charge','登录后充电'));
     if(wallet){
       if(credit)html+='<label class="acct-check credit-choice"><input type="checkbox" data-station-credit'+(onCredit?' checked':'')+'> '+
         tr('Use this station’s test credit','使用本站试充额度')+(onCredit?'':' · '+money(credit.remainingCents))+'</label>';
@@ -327,9 +324,9 @@ function productionPayments({tr, esc, pair, render, getAccount, getGun, onStatio
     }else if(!card || cardsOpen){
       if(cards.length)html+='<label class="acct-field">'+tr('Pay with','选择付款卡')+'<select class="app-select" data-charge-card><option value="" disabled'+(!card?' selected':'')+'>'+tr('Choose a card','请选择银行卡')+'</option>'+
         cards.map(c=>'<option value="'+esc(c.id)+'"'+(card?.id===c.id?' selected':'')+'>'+esc(c.brand)+' ···· '+esc(c.last4)+'</option>').join('')+'</select></label>';
-      html+=link('bind-station-card',tr('Add a new card','添加新卡'));
+      if(info?.cardDirectEnabled===true)html+=link('bind-station-card',tr('Add a new card','添加新卡'));
+      else html+=info?'<p>'+tr('Card payments are not available at this station yet.','本站暂未开通银行卡支付。')+'</p>':accountLink('reload-wallet',tr('Check card services','查询银行卡服务'));
     }
-    if(isDemo)return html+'<p class="preview-note">'+tr('Demo card · practice only','体验卡 · 模拟启动')+'</p>'+link('leave-preview',tr('Return to live charging','返回正式充电'));
     const cars=account.vehicles(),id=vehicle();
     if(!cars.length)return html+accountLink('station-vehicle',tr('Add your vehicle','添加本次充电车辆'));
     const car=cars.find(v=>v.id===id);
@@ -337,47 +334,40 @@ function productionPayments({tr, esc, pair, render, getAccount, getGun, onStatio
     return html+'<details class="vehicle-choice"><summary>'+tr('Vehicle','车辆')+' · '+esc(car?.nickname || car?.plate || '')+'</summary><label class="acct-field">'+
       tr('Change vehicle','更换车辆')+'<select class="app-select" data-station-vehicle>'+cars.map(v=>'<option value="'+esc(v.id)+'"'+(v.id===id?' selected':'')+'>'+esc(v.nickname+' · '+v.plate)+'</option>').join('')+'</select></label></details>';
   }
-  function fundingReady(gun,method=fundingChoice){
-    if(busy || starting || commands.isBusy() || !(preview.usable(gun) || acceptsStationStatus(gun)))return false;
+  function fundingReady(gun){
+    const method=fundingChoice;
+    if(busy || starting || commands.isBusy() || !station.usable(gun))return false;
     if(!method)return false;
-    if(preview.preview())return !preview.session() && method==='card' && !!demoCard();
     if(!vehicle() || !commands.permitsCheckout(gun) || gun.tariff?.status!=='verified')return false;
     const info=getAccount().wallet();
     return method==='wallet'?walletReady(gun):info?.cardDirectEnabled===true && !!realCard();
   }
-  function startLabel(method,gun){
-    const name=gunName(gun);
-    if(!name)return tr('Start charging','开始充电');
-    return method==='card'?tr('Start '+name+' with card','用银行卡启动 '+name):tr('Start '+name+' with wallet','用钱包启动 '+name);
-  }
   function readyToStart(gun){
-    if(!preview.connected(gun) && !acceptsStationStatus(gun))return false;
-    if(current)return !busy && !starting && !commands.isBusy() && !preview.preview() && !!commands.mayStart(gun);
+    if(!station.connected(gun))return false;
+    if(current)return !busy && !starting && !commands.isBusy() && !!commands.mayStart(gun);
     return fundingReady(gun);
   }
-  function footer(gun,recheck=false){
+  function footer(gun,needsPlug=false){
     if(current && commands.hasStart())return '';
-    if(preview.session()==='active')return '<span class="dock-hint" role="status">'+tr('Demo charging started','模拟充电已开始')+'</span><button type="button" class="station-primary" data-act="end-preview">'+tr('End demo','结束体验')+'</button>';
     let hint='';
     if(!gun)hint=tr('Select a connector','请选择充电枪');
     else if(!current && fundingChoice==='wallet' && !walletReady(gun) && checkPreviousOrder(gun))hint=tr('Check your previous charging order','请先查看上一笔充电订单');
-    else if(!acceptsStationStatus(gun) && gun.status==='RESERVED')hint=tr('Start unavailable while the reservation is unverified','预约归属待确认，暂不能启动');
+    else if(!station.usable(gun) && gun.status==='RESERVED')hint=tr('Start unavailable while the reservation is unverified','预约归属待确认，暂不能启动');
     else if(gun.status==='CHARGING')hint=tr('This connector has a session in progress','此枪正在充电');
-    else if(!acceptsStationStatus(gun) && !preview.usable(gun))hint=tr('This connector is unavailable','此枪当前不可启动');
-    else if(!acceptsStationStatus(gun) && !preview.connected(gun) && !recheck)hint=gun.vehicle_connection==='UNKNOWN' && !preview.preview() ?
+    else if(!station.usable(gun))hint=tr('This connector is unavailable','此枪当前不可启动');
+    else if(!station.connected(gun))hint=gun.vehicle_connection==='UNKNOWN' ?
       tr('Awaiting plug confirmation from the station','等待桩端确认连接') : tr('Connect the cable to your vehicle','请先将充电枪插入车辆');
     else if(!current && !fundingChoice)hint=tr('Choose a payment method','请选择支付方式');
-    else if(!current && !preview.preview() && fundingChoice==='wallet' && !walletReady(gun))hint=tr('Choose sufficient wallet funds','请选择足额的可用余额或试充额度');
-    else if(!current && fundingChoice==='card' && !(preview.preview()?demoCard():realCard()))hint=tr('Link or choose a card','请绑定或选择银行卡');
-    const checkFirst=recheck && !current && !preview.preview() && !preview.connected(gun) && !acceptsStationStatus(gun);
-    if(checkFirst && fundingReady(gun))hint=tr('Checks the plug with the station before starting','启动前将向桩端复核连接');
+    else if(!current && fundingChoice==='wallet' && !walletReady(gun))hint=tr('Choose sufficient wallet funds','请选择足额的可用余额或试充额度');
+    else if(!current && fundingChoice==='card' && !realCard())hint=tr('Link or choose a card','请绑定或选择银行卡');
+    if(!gun && needsPlug)hint=tr('Plug in to start charging','插枪后即可选择枪口和支付方式');
     const problem=commands.failureText(error) || commands.lastProblem();
-    return (problem?'<span class="dock-hint charge-warning" role="alert">'+problem+'</span>':hint?'<span class="dock-hint">'+hint+'</span>':'')+'<button class="station-primary" type="button" data-act="'+(checkFirst?'verify-then-start':'station-start')+'"'+((checkFirst?fundingReady(gun):readyToStart(gun))?'':' disabled')+'>'+
-      (preview.preview()?tr('Start demo charging','开始充电（模拟）'):(fundingChoice&&gun?startLabel(current?.funding || fundingChoice,gun):tr('Start charging','开始充电')))+'</button>';
+    const action=needsPlug?'plug-first':'station-start';
+    return (problem?'<span class="dock-hint charge-warning" role="alert">'+problem+'</span>':hint?'<span class="dock-hint">'+hint+'</span>':'')+'<button class="station-primary" type="button" data-act="'+action+'"'+(needsPlug?' aria-describedby="checkout-plug-guide"':readyToStart(gun)?'':' disabled')+'>'+
+      tr('Start charging','开始充电')+'</button>';
   }
   async function stationStart(gun){
     if(!onStation() || !readyToStart(gun))return;
-    if(preview.preview()){preview.startDemo(gun);return;}
     starting=true;render();
     try{
       if(current)await commands.send('start-charge',gun);
@@ -452,25 +442,16 @@ function productionPayments({tr, esc, pair, render, getAccount, getGun, onStatio
   }
   function action(name,gun) {
     if(name==='change-funding'){menuOpen=!menuOpen;cardsOpen=false;render();return;}
-    if(name==='manage-cards'){fundingChoice='card';cardsOpen=true;menuOpen=false;render();if(!realCard() && !getAccount().savedCards().some(c=>c.direct) && !preview.cards().length)void bindCard();return;}
-    if(name==='pay-card' || name==='pay-wallet'){
-      const method=name.slice(4);
-      if(current || !onStation() || !fundingReady(gun,method) || preview.preview())return;
-      fundingChoice=method;menuOpen=false;cardsOpen=false;rememberFunding();void stationStart(gun);return;
-    }
+    if(name==='manage-cards'){fundingChoice='card';cardsOpen=true;menuOpen=false;render();if(!realCard() && !getAccount().savedCards().some(c=>c.direct))void bindCard();return;}
     if(name==='fund-card' || name==='fund-wallet'){
-      if(preview.session() || current || starting)return;
+      if(current || starting)return;
       fundingChoice=name.slice(5);menuOpen=false;cardsOpen=fundingChoice==='card' && (!realCard() || getAccount().savedCards().filter(c=>c.direct).length>1);
-      if(fundingChoice==='wallet')preview.leave();
       rememberFunding();
       render();
-      if(fundingChoice==='card' && !getAccount().savedCards().some(c=>c.direct) && !preview.cards().length)void bindCard();
+      if(fundingChoice==='card' && !getAccount().savedCards().some(c=>c.direct))void bindCard();
       return;
     }
     if(name==='bind-station-card'){void bindCard();return;}
-    if(name==='toggle-plug'){preview.toggle(gun);render();return;}
-    if(name==='leave-preview'){preview.leave();selectedCardId=null;render();return;}
-    if(name==='end-preview'){preview.finish();render();return;}
     if(name==='station-start'){void stationStart(gun);return;}
     if (name === 'payment-status') void checkStatus();
     if (name === 'session-status') void commands.query(undefined,undefined,'manual');
@@ -503,14 +484,17 @@ function productionPayments({tr, esc, pair, render, getAccount, getGun, onStatio
     settlementView:commands.settlementView,
     incidentVisible:()=>!!current?.incidentSeen && !current.incidentDismissed && current.incidentOwner===getAccount().owner(),
     dismissIncident(){if(current){current.incidentDismissed=true;save();render();}},
-    fundingReady,selectionKey:()=>JSON.stringify([getAccount().owner(),vehicle(),fundingChoice,selectedCardId,testCreditChoice,stopDraft(getGun()),current?.id]),
-    acceptsStationStatus,footer,preview,vehicle,sessionScreen:commands.screen,syncScreen:commands.syncScreen,sessionFooter:commands.sessionFooter,hasDispatch:commands.hasStart,syncWaitView:commands.syncWaitView,
+    selectionKey(){
+      const gun=getGun(),target=targetFields.map(field=>gun?.[field]);
+      return JSON.stringify([getAccount().owner(),target,vehicle(),fundingChoice,selectedCardId,testCreditChoice,stopDraft(gun),current?.id]);
+    },
+    footer,station,vehicle,sessionScreen:commands.screen,syncScreen:commands.syncScreen,sessionFooter:commands.sessionFooter,hasDispatch:commands.hasStart,syncWaitView:commands.syncWaitView,
     chooseVehicle(id){selectedVehicle=id;render();},
     returned(result){syncPreference();fundingChoice=result.funding;selectedVehicle=result.vehicleId || '';if(result.funding==='card')selectedCardId=result.cardId || null;menuOpen=false;cardsOpen=false;rememberFunding();},
     orderId:()=>current?.id,recentStatus:commands.recentStatus,
     ongoingOrder:()=>current?.target && !commands.isClosed() && (commands.hasStart() || !commands.hasEvidence()) ? current : null,
     closedOrderId:()=>commands.isClosed()?current?.id:null,
     releaseClosed(){if(!commands.isClosed())return false;action('close-payment');return !current;},
-    isStarting:()=>starting || preview.session()==='starting',
+    isStarting:()=>starting,
     hasOrder:() => current !== null, target:() => current?.target};
 }

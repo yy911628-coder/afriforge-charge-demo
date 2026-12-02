@@ -4,7 +4,7 @@ function driverAccount({root,tr,esc,navigate,render,getPage,getPayments,getCharg
   const protectedPages=new Set(['profile','profile-edit','vehicles','vehicle-new','security','email-verify','password','delete','settings','wallet','wallet-refunds','orders','order-info','history-detail','invoice','notifications']);
   const publicPages=new Set(['login','register','forgot','reset','information-officer']);
   let exporting=false,openOrder=null,detailRequest=0;
-  let historyId='',billForm=null,billTimer,billDeadline,detailError=false;
+  let historyId='',billForm=null,billTimer,billDeadline,detailError=false,boundBill=null;
   const billIds=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
   const cardIds=/^[0-9a-f]{64}$/;
   const retryMemory=new Map();
@@ -50,9 +50,13 @@ function driverAccount({root,tr,esc,navigate,render,getPage,getPayments,getCharg
   if(requested){entry.searchParams.delete('account');history.replaceState(null,'',entry.pathname+entry.search+entry.hash);}
   const api=(path,method,body)=>AFEApi.account(path,method,body);
   const bindingStatus=cardVerification({owner:()=>profile?.user.uid,api,tr,navigate,linked:async(owner,id)=>{
-    if(profile?.user.uid!==owner || profile.cards.some(card=>card.id===id))return;
-    const updated=await api('/me');
-    if(profile?.user.uid===owner && updated?.user?.uid===owner){profile=updated;render();}
+    if(profile?.user.uid!==owner)return;
+    if(!profile.cards.some(card=>card.id===id)){
+      const updated=await api('/me');
+      if(profile?.user.uid!==owner || updated?.user?.uid!==owner)return;
+      profile=updated;
+    }
+    restoreBillBinding(id);render();
   }});
   const invoices=driverInvoices({tr,esc,api,owner:()=>profile?.user.uid,getPage,navigate,render});
   root.addEventListener('change',e=>{
@@ -85,6 +89,37 @@ function driverAccount({root,tr,esc,navigate,render,getPage,getPayments,getCharg
     try {sessionStorage.setItem(key,JSON.stringify(saved));}catch{}
     try {localStorage.setItem(key+'.'+context.owner,JSON.stringify([...pending,saved].slice(-8)));}catch{}
   }
+  function openUnpaidOrders(){dashboard.showUnpaid();navigate('orders');}
+  function restoreBillBinding(linkedId){
+    const owner=profile?.user.uid;
+    if(!owner)return;
+    const contexts=returnContexts(cardReturnKey);
+    try{
+      const tab=JSON.parse(sessionStorage.getItem(cardReturnKey));
+      if(tab?.owner===owner && tab.until>Date.now() && !contexts.some(c=>c.flow===tab.flow))contexts.push(tab);
+    }catch{}
+    const bills=contexts.filter(c=>billIds.test(c.billId) && cardIds.test(c.flow));
+    const returning=c=>cardLinkReturn && c.flow===returnedBinding &&
+      (validating || ['login','wallet'].includes(getPage()) || detailId()===c.billId);
+    const flow=linkedId?bills.find(c=>bindingStatus.verified(c.flow,linkedId) &&
+      (returning(c) || detailId()===c.billId)):bills.find(returning);
+    if(!flow)return;
+    const card=profile.cards.find(c=>c.direct && bindingStatus.verified(flow.flow,c.id));
+    // A return URL can identify an attempt. Only its authenticated status can select a card.
+    if(card){
+      boundBill={owner,id:flow.billId,cardId:card.id,choose:true};
+      try{localStorage.setItem(cardReturnKey+'.'+owner,JSON.stringify(contexts.filter(c=>c.flow!==flow.flow)));}catch{}
+      try{if(JSON.parse(sessionStorage.getItem(cardReturnKey))?.flow===flow.flow)sessionStorage.removeItem(cardReturnKey);}catch{}
+    }
+    if(cardLinkReturn && returnedBinding===flow.flow){
+      dashboard.showUnpaid();
+      historyId=flow.billId;
+      if(validating)initial='history-detail';
+      else if(getPage()==='login')willVisit='history-detail';
+      else if(getPage()==='wallet')navigate('history-detail');
+    }
+    if(boundBill && detailId()===boundBill.id && !billForm?.busy){billForm=boundBill;boundBill=null;}
+  }
   function takeCheckoutReturn() {
     if(returnHandled || billReturn || requested!=='wallet' || !profile?.user.uid)return null;
     const key=cardLinkReturn?cardReturnKey:topupReturnKey,owner=profile.user.uid;
@@ -94,7 +129,7 @@ function driverAccount({root,tr,esc,navigate,render,getPage,getPayments,getCharg
     if(saved?.owner!==owner || !(saved.until>Date.now()))saved=pending.length===1?pending[0]:null;
     if(cardLinkReturn && returnedBinding && saved?.flow!==returnedBinding)saved=pending.find(v=>v.flow===returnedBinding);
     returnHandled=true;
-    if(!saved)return null;
+    if(!saved || saved.billId)return null;
     try {sessionStorage.removeItem(key);localStorage.setItem(key+'.'+owner,JSON.stringify(pending.filter(v=>v.flow!==saved.flow)));}catch{}
     if(typeof saved.connector!=='string' || !saved.connector)return null;
     if(cardLinkReturn){
@@ -284,7 +319,7 @@ function driverAccount({root,tr,esc,navigate,render,getPage,getPayments,getCharg
     const settled=result.order.settlement || result.order.status;
     const saved=rememberedRetry(owner,id);
     if(saved && saved.requestId===result.order.cardPaymentRetry?.lastRequestId)rememberRetry(owner,id,null);
-    if(settled==='SETTLED' || settled==='COMPLETED'){
+    if((settled==='SETTLED' || settled==='COMPLETED') && result.order.payment_status!=='UNPAID'){
       rememberRetry(owner,id,null);
       if(walletBill()===id){try{localStorage.removeItem(billKey(owner,'wallet-return'));}catch{}}
     }
@@ -320,6 +355,9 @@ function driverAccount({root,tr,esc,navigate,render,getPage,getPayments,getCharg
     if(input && billForm.cardId && Array.from(input.options).some(o=>o.value===billForm.cardId))input.value=billForm.cardId;
   }
   function billPanel(order){
+    if(order?.funding==='wallet' && order.payment_status==='UNPAID' && order.outstandingCents>0)
+      return '<section class="payment-alert"><strong>'+tr('Unpaid wallet balance','待支付钱包欠款')+' '+money(order.outstandingCents)+'</strong><p>'+
+        tr('Your next wallet top-up will go towards your outstanding wallet balance.','下次钱包充值将优先抵扣钱包欠款。')+'</p>'+action('bill-wallet',tr('Top up wallet','前往钱包充值'),order.id)+'</section>';
     if(!order || order.funding!=='card')return '';
     const id=order.id,status=order.settlement || order.status;
     const same=openOrder?.owner===profile?.user.uid && openOrder?.order===order;
@@ -356,11 +394,14 @@ function driverAccount({root,tr,esc,navigate,render,getPage,getPayments,getCharg
         '<select class="app-select" name="cardId" required><option value="">'+tr('Select card','请选择银行卡')+'</option>'+
         cards.map(c=>'<option value="'+esc(c.id)+'">'+esc(c.brand)+' ···· '+esc(c.last4)+'</option>').join('')+
         '</select></label><button type="submit" class="acct-primary">'+tr('Pay ','确认支付 ')+money(order.outstandingCents)+'</button></form>';
-      else controls='<p>'+tr('Link another card in Wallet, then return to this bill.','请先到钱包绑定另一张卡，再返回本账单付款。')+'</p>';
+      else controls='<p>'+tr('Add a bank card to pay this bill.','请新增一张银行卡支付此账单。')+'</p>';
     }else if(canRetry)controls=action('bill-choose',tr('Retry payment for this bill','重新支付此账单'),id);
     else if(detailError || unknown)controls=check;
     else if(same)controls='<p>'+tr('Card repayment is currently unavailable.','银行卡补付服务暂未开放。')+'</p>';
-    const walletLink=state?.busy?'':action('bill-wallet',tr('Manage cards in Wallet','前往钱包管理银行卡'),id);
+    if(canRetry && !unknown && !state?.busy)controls+=state?.adding
+      ?bindingConsentForm()+action('bill-cancel-add',tr('Cancel adding a card','取消新增银行卡'),id)
+      :action('bill-add-card',tr('Add a bank card','新增银行卡'),id);
+    const walletLink=state?.busy || state?.adding?'':action('bill-wallet',tr('Manage cards in Wallet','前往钱包管理银行卡'),id);
     return '<section class="payment-alert" role="alert"><strong>'+tr(unknown?'Payment status':'Payment failed',unknown?'付款状态':'支付失败')+'</strong><p>'+alert+'</p><p>'+
       tr('Outstanding','待支付金额')+' <strong>'+money(order.outstandingCents)+'</strong></p>'+controls+walletLink+message+'</section>';
   }
@@ -424,6 +465,8 @@ function driverAccount({root,tr,esc,navigate,render,getPage,getPayments,getCharg
     profile=await api('/me');void loadNotifications();
     if(cardLinkReturn)await bindingStatus.restore(returnedBinding,true);
     else void bindingStatus.restore(null,false);
+    if(cardLinkReturn)restoreBillBinding();
+    if(billReturn && billIds.test(billReturn))dashboard.showUnpaid();
     return profile;
   }
   async function loadOrders(){
@@ -485,6 +528,9 @@ function driverAccount({root,tr,esc,navigate,render,getPage,getPayments,getCharg
     if (!wallet) return (walletState==='error' ? action('reload-wallet',tr('Retry loading card services','重新读取绑卡服务')) :
       '<p role="status">'+tr('Checking card services…','正在读取绑卡服务…')+'</p>') + feedback();
     if (!wallet.cardDirectEnabled) return '<p>'+tr('Peach card linking is awaiting activation.','Peach 正式绑卡待开通。')+'</p>'+feedback();
+    return bindingConsentForm();
+  }
+  function bindingConsentForm(){
     return form('bind-card','<label class="acct-check"><input type="checkbox" name="consent" required> '+
       tr('I authorise AFE to debit this card for the final bill of each charging session I start with it. I can unlink it after settlement.',
         '我授权 AFE 按我选择此卡启动的每次充电最终账单扣款，结清后可解绑。')+'</label>',tr('Link a bank card','绑定银行卡'))+feedback();
@@ -510,6 +556,7 @@ function driverAccount({root,tr,esc,navigate,render,getPage,getPayments,getCharg
     notice='';
     ++detailRequest;clearTimeout(billTimer);clearTimeout(billDeadline);detailError=false;
     if(!billForm?.busy)billForm=null;
+    if(boundBill && boundBill.owner===profile?.user.uid && boundBill.id===detailId()){billForm=boundBill;boundBill=null;}
     clearTimeout(resendTimer);
     if(page==='orders' && profile)dashboard.enter();else dashboard.leave();
     if(['home','wallet','station'].includes(page) && profile)void loadWallet();
@@ -764,7 +811,9 @@ function driverAccount({root,tr,esc,navigate,render,getPage,getPayments,getCharg
     try {
       if(op==='bind-card'){
         if(!v.consent)return true;
-        const context=checkoutContext();
+        const id=detailId();
+        if(id && (!billForm?.adding || billForm.id!==id || billForm.owner!==profile?.user.uid || detailOrder()?.cardPaymentRetry?.enabled!==true))return true;
+        const context=id?{owner:profile.user.uid,billId:id,connector:null,until:Date.now()+3600000}:checkoutContext();
         const result=await api('/me/cards/bind','POST',{consent:'afe-variable-charge-v1'}),url=new URL(result.url);
         if(url.origin!==new URL(AFE_BASE_URL).origin || url.pathname!=='/api/cards/bind/page' || !/^[\w-]{43}$/.test(url.searchParams.get('state') || ''))throw new Error('Invalid card binding address');
         if(context.owner!==profile?.user.uid)return true;
@@ -864,7 +913,11 @@ function driverAccount({root,tr,esc,navigate,render,getPage,getPayments,getCharg
       if(op==='bill-check'){await loadOrderDetail();return;}
       if(op==='bill-continue'){await billPay(id,null,true);return;}
       if(billForm?.busy)return;
-      if(op==='bill-choose'){
+      if(op==='bill-add-card' || op==='bill-cancel-add'){
+        if(working || detailOrder()?.cardPaymentRetry?.enabled!==true || rememberedRetry(owner,id))return;
+        billForm={owner,id,choose:false,adding:op==='bill-add-card'};render();
+        if(billForm.adding)root.querySelector('form[data-account-form="bind-card"] [name="consent"]')?.focus();
+      }else if(op==='bill-choose'){
         const state=billForm={owner,id,busy:true};render();
         try{
           const [valid,account]=await Promise.all([loadOrderDetail(),api('/me')]);
@@ -924,7 +977,7 @@ function driverAccount({root,tr,esc,navigate,render,getPage,getPayments,getCharg
       if(pendingCode('register'))initial='register';
       else if(pendingCode('reset'))initial='forgot';
     }
-    let next=initial || (!profile && AFEAuth.wasSignedOut()?'login':'home');
+    let next=initial || (profile?'home':'login');
     if(billReturn && historyId && next==='login' && !profile)willVisit='history-detail';
     if(next==='login' && profile)next='profile';
     return target(next);
@@ -934,6 +987,6 @@ function driverAccount({root,tr,esc,navigate,render,getPage,getPayments,getCharg
     const current=ordersOwner===profile.user.uid,last=current && orders[0];
     return {signedIn:true,name:profile.user.name,balance:wallet?.balanceCents,recent:last && sessionLocation(last.target),ordersReady:current && ordersState==='ready'};
   }
-  return {screen,target,enter,start,submit,act,cardBinding,paintVerification:bindingStatus.paint,syncBillSelection,takeCheckoutReturn,reconcileReturn,loadOrders,ongoingOrder,toastText,dashboardCurrent:dashboard.current,syncOrderMeter:dashboard.syncOrderMeter,savedCards:()=>profile?.cards || [],vehicles:()=>profile?.vehicles || [],owner:()=>profile?.user.uid || '',chargeControls,wallet:()=>wallet,loadWallet,homeSummary,active:()=>!!profile,hasVehicles:()=>!!profile?.vehicles?.length,
+  return {screen,target,enter,start,submit,act,cardBinding,openUnpaidOrders,paintVerification:bindingStatus.paint,syncBillSelection,takeCheckoutReturn,reconcileReturn,loadOrders,ongoingOrder,toastText,dashboardCurrent:dashboard.current,syncOrderMeter:dashboard.syncOrderMeter,savedCards:()=>profile?.cards || [],vehicles:()=>profile?.vehicles || [],owner:()=>profile?.user.uid || '',chargeControls,wallet:()=>wallet,loadWallet,homeSummary,active:()=>!!profile,hasVehicles:()=>!!profile?.vehicles?.length,
     handles:page=>page==='account-loading'||protectedPages.has(page)||publicPages.has(page)};
 }

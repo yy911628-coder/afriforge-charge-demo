@@ -284,6 +284,11 @@ html[data-theme=dark] .station-primary:not(:disabled) { background:#9ce2b1; colo
 .station-checkout .gun-picker legend { margin-bottom:5px; font-size:1rem; }
 .station-checkout .gun-tile { padding:8px 10px; gap:2px; }
 .station-checkout .gun-status { margin-top:0; }
+.checkout-plug-guide { display:flex; align-items:center; gap:.7rem; margin-bottom:.55rem; padding:.7rem .85rem; border-radius:16px; background:var(--mint); color:var(--green-deep); }
+.checkout-plug-guide svg { flex:none; }
+.checkout-plug-guide strong,.checkout-plug-guide small { display:block; }
+.checkout-plug-guide small { margin-top:.2rem; font-size:.8rem; line-height:1.4; }
+#station-action .station-primary:is([data-act="plug-first"],[data-act="overdue-check"]) { background:var(--surface-2); color:var(--muted); box-shadow:inset 0 0 0 1px var(--line); }
 .station-checkout .checkout-connected { padding:5px 9px; border-inline-start:3px solid var(--green); background:var(--mint); color:var(--green-deep); font-weight:650; border-radius:4px; }
 .station-checkout .rec-tariff { padding:6px 10px; }
 .station-checkout .rec-tariff-heading { display:flex; align-items:center; gap:6px; }

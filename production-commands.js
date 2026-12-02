@@ -93,6 +93,7 @@ function productionCommands({tr, esc, pair, render, password, getOrder, getPayme
   const isClosed=()=>!!data && (data.cancellation==='CANCELLED' || finalBill() || cardDeclined() || closedStart() || data.wallet?.settlement==='REJECTED' ||
     (refused(data.start) && data.cancellation!=='REQUESTED' && !knownActive() && !finished()));
   function failureText(code) {
+    if(code==='OVERDUE_ORDERS')return tr('Settle your unpaid bills in Orders before starting another charge.','请先前往订单中心结清欠款，再开始充电。');
     if(code==='STOP_CONDITION_NOT_CONFIRMED')return tr('The stop target could not be confirmed. Please try again.','后台未确认停充目标，请重试。');
     if(code==='HOSTED_STOP_TARGET_UNAVAILABLE')return tr('Choose wallet or a linked card to use an automatic stop target.','请选钱包或已绑定的银行卡使用自动停充。');
     if(code==='TARGET_RESERVATION_UNVERIFIED')return tr('AFE could not confirm your access to this connector. No start was sent. Ask the site operator to check it.','AFE 尚未确认你的账户可使用这把枪。此次启动指令未发送，请联系场站核对。');

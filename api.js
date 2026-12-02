@@ -57,9 +57,12 @@ const AFEApi = (() => {
       });
       let data;
       try { data = await response.json(); } catch { throw new ChargeApiError(response.status, 'INVALID_BACKEND_RESPONSE'); }
-      if (data?.environment !== 'production') throw new ChargeApiError(response.status, 'PRODUCTION_FEED_UNCONFIRMED');
+      if (data?.environment !== 'production' || data.fixture==='v68-preview') throw new ChargeApiError(response.status, 'PRODUCTION_FEED_UNCONFIRMED');
       if (!response.ok) {
         if (response.status===401 && token && AFEAuth.token()===token && ['SESSION_EXPIRED','LOGIN_REQUIRED'].includes(data.error)) AFEAuth.end();
+        if(response.status===409 && data.error==='OVERDUE_ORDERS' && token && AFEAuth.token()===token){
+          window.dispatchEvent(new CustomEvent('afe-overdue-orders',{detail:{totalOverdueCents:data.totalOverdueCents}}));
+        }
         throw new ChargeApiError(response.status, typeof data.error === 'string' && /^[A-Z0-9_]{1,90}$/.test(data.error)
           ? data.error : 'BACKEND_ERROR', data.retryAfter);
       }
