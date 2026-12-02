@@ -84,11 +84,13 @@ function productionCommands({tr, esc, pair, render, password, getOrder, getPayme
     }
   }
   const finalBill=()=>data?.wallet?.settlement==='SETTLED' && Number.isSafeInteger(data.wallet.costCents);
+  const cardDeclined=()=>data?.funding==='card' && data.wallet?.settlement==='PAYMENT_REQUIRED';
+  const cardDeclineMessage=()=>tr('Your bank declined the card payment. Open this bill to pay with another card.','银行拒绝了本次扣款。请打开账单，选择另一张银行卡支付。');
   const knownActive=()=>lastSession?.status==='ACTIVE' || active();
   const closedStart=()=>data?.wallet?.settlement==='CLOSED_UNCONFIRMED' && !knownActive();
   const declined=result=>!!result && result!=='ACCEPTED' && result!=='TIMEOUT';
   const refused=c=>declined(c?.ack) || declined(c?.callback);
-  const isClosed=()=>!!data && (data.cancellation==='CANCELLED' || finalBill() || closedStart() || data.wallet?.settlement==='REJECTED' ||
+  const isClosed=()=>!!data && (data.cancellation==='CANCELLED' || finalBill() || cardDeclined() || closedStart() || data.wallet?.settlement==='REJECTED' ||
     (refused(data.start) && data.cancellation!=='REQUESTED' && !knownActive() && !finished()));
   function failureText(code) {
     if(code==='STOP_CONDITION_NOT_CONFIRMED')return tr('The stop target could not be confirmed. Please try again.','后台未确认停充目标，请重试。');
@@ -110,7 +112,7 @@ function productionCommands({tr, esc, pair, render, password, getOrder, getPayme
   function pollSoon(began=Date.now()) {
     clearTimeout(poll);
     const waitingForBill=['wallet','card'].includes(data?.funding) && !['SETTLED','REJECTED','PAYMENT_REQUIRED'].includes(data.wallet?.settlement);
-    if (AFEMobile.online() && data?.start && !finalBill() && !closedStart() && data.cancellation!=='CANCELLED' &&
+    if (AFEMobile.online() && data?.start && !finalBill() && !cardDeclined() && !closedStart() && data.cancellation!=='CANCELLED' &&
         (!finished() || waitingForBill) && (!refused(data.start) || knownActive() || data.cancellation==='REQUESTED') && !document.hidden) {
       poll=setTimeout(() => {
         if (document.hidden) return;
@@ -264,7 +266,7 @@ function productionCommands({tr, esc, pair, render, password, getOrder, getPayme
       data=value; uncertain=false;lastLookup=Date.now();observeCancellation(value);pollSoon(began);
       if(wasActive!==(lastSession?.status==='ACTIVE') || previousSettlement!==data?.wallet?.settlement)window.dispatchEvent(new Event('afe-charge-update'));
       if(value.session_error===true)onSessionError?.();
-      else if(!wasSettled && finalBill() && onStation())onSettled?.();
+      else if(onStation() && ((!wasSettled && finalBill()) || (cardDeclined() && previousSettlement!=='PAYMENT_REQUIRED')))onSettled?.();
       return value;
     } catch(e) {
       if (getOrder()===order && generation===networkGeneration) { error=e instanceof ChargeApiError?e.code:'SESSION_STATUS_UNAVAILABLE'; uncertain=true;pollSoon(); }
@@ -376,7 +378,7 @@ function productionCommands({tr, esc, pair, render, password, getOrder, getPayme
       heading=settled?tr('Charging bill','充电账单'):tr('Charging ended','充电已结束');
       if(zero)message=tr('No energy delivered. You were charged R0.00.','本次未充入电量，已扣 R0.00');
       else if(settled)message=getOrder()?.useTestCredit?tr('Paid with station test credit.','已使用本站试充额度结算。'):tr('Payment settled.','本单已结算。');
-      else if(w.settlement==='PAYMENT_REQUIRED')message=tr('Payment is outstanding.','本单待付款。');
+      else if(cardDeclined())message=cardDeclineMessage();
       else if(w.settlement==='PAYMENT_PENDING')message=tr('Checking the bank card payment.','正在核实本次银行卡扣款。');
       else if(s?.status==='INVALID')message=tr('The station marked this session invalid. Contact the station.','桩端将本次会话标为无效，请联系场站。');
       else message=tr('Waiting for the final bill from the station.','正在等待桩端最终账单。');
@@ -438,8 +440,9 @@ function productionCommands({tr, esc, pair, render, password, getOrder, getPayme
     const help=longWait?'<div class="session-help"><button class="text-action" type="button" data-page="order-info">'+tr('View this order','查看本次订单')+'</button>'+stationPhone+'</div>':'';
     return '<section class="app-card rec-card session-view"><h1>'+heading+'</h1>'+
       (place?'<p class="session-place">'+esc(place)+'</p>':'')+body+
-      (message?'<p class="session-message" role="status">'+(!ended && !closed && !failed && !stopFailed?'<i class="session-spinner" aria-hidden="true"></i>':'')+message+'</p>':'')+help+
-      (isClosed()?'<button type="button" class="rec-refresh" data-act="rescan-closed">'+tr('Scan again','重新扫码')+'</button>':'')+
+      (message?(cardDeclined()?'<p class="payment-alert" role="alert">':'<p class="session-message" role="status">')+(!ended && !closed && !failed && !stopFailed?'<i class="session-spinner" aria-hidden="true"></i>':'')+message+'</p>':'')+help+
+      (cardDeclined()?'<button type="button" class="rec-refresh" data-page="order-info">'+tr('View unpaid bill','查看待支付账单')+'</button>':
+        isClosed()?'<button type="button" class="rec-refresh" data-act="rescan-closed">'+tr('Scan again','重新扫码')+'</button>':'')+
       (ended || closed || failed?'<button type="button" class="text-action" data-act="close-payment">'+tr('Done','完成')+'</button>':'')+
       (!isClosed()?'<button class="rec-refresh" type="button" data-act="session-status">'+tr('Refresh charging status','更新充电状态')+'</button>':'')+
       (mayCancel?'<button type="button" class="text-action cancel-start" data-act="cancel-start"'+(cancelling?' disabled aria-busy="true"':!AFEMobile.online()?' disabled':'')+'>'+(cancelling?tr('Cancelling...','正在取消...'):tr('Cancel start','取消启动'))+'</button>':'')+
@@ -476,7 +479,7 @@ function productionCommands({tr, esc, pair, render, password, getOrder, getPayme
       else if (data.start) body+='<p>'+tr('Session verification','会话核验')+' · '+esc(s.state)+'</p>';
       if(['wallet','card'].includes(data.funding) && data.wallet){
         const w=data.wallet,amount=c=>'R'+(c/100).toFixed(2);
-        if(data.funding==='card' && w.settlement==='PAYMENT_REQUIRED')body+='<p role="alert">'+tr('Card payment declined. The bill is outstanding.','银行卡扣款失败，本单仍待支付。')+'</p>';
+        if(cardDeclined())body+='<p class="payment-alert" role="alert">'+cardDeclineMessage()+'</p><button type="button" class="rec-refresh" data-page="order-info">'+tr('View unpaid bill','查看待支付账单')+'</button>';
         if(data.funding==='card' && w.settlement==='PAYMENT_PENDING')body+='<p role="status">'+tr('Checking the card payment with Peach…','正在向 Peach 核实扣款。')+'</p>';
         if(w.lowBalanceStop)body+='<p role="status">'+tr('AFE requested a stop because the wallet balance is running low.','余额接近用尽，AFE 已请求停充。')+'</p>';
         if(Number.isSafeInteger(w.costCents))body+='<dl class="rec-details">'+pair(tr('Final charging cost','最终充电费'),amount(w.costCents))+

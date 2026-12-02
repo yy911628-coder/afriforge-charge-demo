@@ -84,9 +84,16 @@ function afeReturnRoute(raw,publicEntry){
   if(/^[\w-]{16,160}$/.test(reset || ''))return '#'+new URLSearchParams({reset});
   if(link.searchParams.get('account')!=='wallet')return null;
   const status=link.searchParams.get('card_link'),card=fragment.get('linked_card');
+  const bill=link.searchParams.get('bill_return');
+  if(!status && /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(bill || ''))return '?account=wallet&bill_return='+bill;
   if(!status)return '?account=wallet';
-  if(status==='unconfirmed')return '?account=wallet&card_link=unconfirmed';
-  if(status==='verified' && /^[0-9a-f]{64}$/.test(card || ''))return '?account=wallet&card_link=verified#linked_card='+card;
+  const binding=fragment.get('binding'),ids=new URLSearchParams();
+  if(/^[0-9a-f]{64}$/.test(binding || ''))ids.set('binding',binding);
+  if(status==='verified' && /^[0-9a-f]{64}$/.test(card || ''))ids.set('linked_card',card);
+  if(status==='unconfirmed' || (status==='verified' && ids.has('linked_card'))){
+    const hash=ids.toString();
+    return '?account=wallet&card_link='+status+(hash?'#'+hash:'');
+  }
   return null;
 }
 

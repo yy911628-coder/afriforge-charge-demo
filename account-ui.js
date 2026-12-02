@@ -4,7 +4,11 @@ function driverAccount({root,tr,esc,navigate,render,getPage,getPayments,getCharg
   const protectedPages=new Set(['profile','profile-edit','vehicles','vehicle-new','security','email-verify','password','delete','settings','wallet','wallet-refunds','orders','order-info','history-detail','invoice','notifications']);
   const publicPages=new Set(['login','register','forgot','reset','information-officer']);
   let exporting=false,openOrder=null,detailRequest=0;
-  let profile=null,orders=[],ordersState='',willVisit='',emailHint='',notice='',working=false,ordersLoad=0;
+  let historyId='',billForm=null,billTimer,billDeadline,detailError=false;
+  const billIds=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  const cardIds=/^[0-9a-f]{64}$/;
+  const retryMemory=new Map();
+  let profile=null,orders=[],ordersOwner='',ordersState='',willVisit='',emailHint='',notice='',working=false,ordersLoad=0;
   let wallet=null,walletState='',walletRequest=0;
   const money=cents=>'R'+(cents/100).toFixed(2);
   const topupKey=()=> 'afe.wallet.topup.'+AFE_BASE_URL+'.'+profile.user.uid;
@@ -28,21 +32,34 @@ function driverAccount({root,tr,esc,navigate,render,getPage,getPayments,getCharg
   });
   const requested=entry.searchParams.get('account');
   let initial=resetCode?'reset':['delete','login','wallet','register','forgot','information-officer'].includes(requested)?requested:null;
+  const billReturn=requested==='wallet' && entry.searchParams.get('bill_return');
+  if(billReturn){
+    if(!resetCode && billIds.test(billReturn)){historyId=billReturn;initial='history-detail';}
+    entry.searchParams.delete('bill_return');
+  }
   const cardReturnKey='afe.card-link.connector.'+AFE_BASE_URL;
   const topupReturnKey='afe.topup.connector.'+AFE_BASE_URL;
   const cardLinkReturn=requested==='wallet' && entry.searchParams.has('card_link');
   const cardLinkVerified=cardLinkReturn && entry.searchParams.get('card_link')==='verified';
   const returnedCardId=cardLinkVerified ? resetParams.get('linked_card') : null;
+  const returnedBinding=cardLinkReturn && /^[a-f0-9]{64}$/.test(resetParams.get('binding') || '')?resetParams.get('binding'):null;
   if(cardLinkReturn){
-    notice=entry.searchParams.get('card_link')==='verified'?tr('Card linked.','银行卡已绑定。'):tr('Card verification was not completed. You can try again.','银行卡验证未完成，可以重新绑定。');
     entry.searchParams.delete('card_link');
-    if(resetParams.has('linked_card')){resetParams.delete('linked_card');entry.hash=resetParams.toString();}
+    resetParams.delete('linked_card');resetParams.delete('binding');entry.hash=resetParams.toString();
   }
   if(requested){entry.searchParams.delete('account');history.replaceState(null,'',entry.pathname+entry.search+entry.hash);}
   const api=(path,method,body)=>AFEApi.account(path,method,body);
+  const bindingStatus=cardVerification({owner:()=>profile?.user.uid,api,tr,navigate,linked:async(owner,id)=>{
+    if(profile?.user.uid!==owner || profile.cards.some(card=>card.id===id))return;
+    const updated=await api('/me');
+    if(profile?.user.uid===owner && updated?.user?.uid===owner){profile=updated;render();}
+  }});
   const invoices=driverInvoices({tr,esc,api,owner:()=>profile?.user.uid,getPage,navigate,render});
   root.addEventListener('change',e=>{
     const input=e.target;
+    if(input.name==='cardId' && input.form?.dataset.accountForm==='pay-bill' && billForm?.id===detailId() && billForm.owner===profile?.user.uid){
+      billForm.cardId=input.value;return;
+    }
     if(input.name!=='vatVendor' || input.form?.dataset.accountForm!=='invoice-recipient')return;
     const vat=input.form.elements.vat;
     vat.required=input.checked;vat.disabled=!input.checked;
@@ -51,7 +68,7 @@ function driverAccount({root,tr,esc,navigate,render,getPage,getPayments,getCharg
   const dashboard=ordersDashboard({root,tr,esc,render,api,owner:()=>profile?.user.uid,getPage,sessionLocation,getPayments});
   let returnHandled=false;
   function checkoutContext(){
-    return {owner:profile?.user.uid,connector:getChargeConnector(),vehicleId:getPayments().vehicle(),
+    return {owner:profile?.user.uid,connector:getPage()==='wallet' && walletBill()?null:getChargeConnector(),vehicleId:getPayments().vehicle(),
       until:Date.now()+60*60000};
   }
   function returnContexts(key){
@@ -69,19 +86,21 @@ function driverAccount({root,tr,esc,navigate,render,getPage,getPayments,getCharg
     try {localStorage.setItem(key+'.'+context.owner,JSON.stringify([...pending,saved].slice(-8)));}catch{}
   }
   function takeCheckoutReturn() {
-    if(returnHandled || requested!=='wallet' || !profile?.user.uid)return null;
+    if(returnHandled || billReturn || requested!=='wallet' || !profile?.user.uid)return null;
     const key=cardLinkReturn?cardReturnKey:topupReturnKey,owner=profile.user.uid;
     const pending=returnContexts(key);
     let saved;
     try {saved=JSON.parse(sessionStorage.getItem(key));}catch{}
     if(saved?.owner!==owner || !(saved.until>Date.now()))saved=pending.length===1?pending[0]:null;
+    if(cardLinkReturn && returnedBinding && saved?.flow!==returnedBinding)saved=pending.find(v=>v.flow===returnedBinding);
     returnHandled=true;
     if(!saved)return null;
     try {sessionStorage.removeItem(key);localStorage.setItem(key+'.'+owner,JSON.stringify(pending.filter(v=>v.flow!==saved.flow)));}catch{}
     if(typeof saved.connector!=='string' || !saved.connector)return null;
     if(cardLinkReturn){
-      const card=cardLinkVerified && profile.cards.find(c=>c.direct && c.id===returnedCardId);
-      return {...saved,funding:'card',cardId:card?.id};
+      const matched=returnedBinding?bindingStatus.verified(returnedBinding,returnedCardId):!cardIds.test(saved.flow);
+      const card=matched && cardLinkVerified && profile.cards.find(c=>c.direct && c.id===returnedCardId);
+      return card?{...saved,funding:'card',cardId:card.id}:null;
     }
     return /^[a-f0-9]{16}$/.test(saved.reference)?{...saved,funding:'wallet'}:null;
   }
@@ -104,10 +123,10 @@ function driverAccount({root,tr,esc,navigate,render,getPage,getPayments,getCharg
     if(protectedPages.has(page) && !profile){willVisit=page;return validating?'account-loading':'login';}
     return page;
   }
-  function announce(message,bad=false) {
+  function announce(message,bad=false,payment=false) {
     notice=message;
     const node=document.querySelector('dialog.bind-sheet[open] [data-account-message]') || root.querySelector('[data-account-message]');
-    if(node){node.textContent=message;node.setAttribute('role',bad?'alert':'status');}
+    if(node){node.textContent=message;node.setAttribute('role',bad?'alert':'status');node.classList.toggle('payment-alert',bad && payment);}
   }
   function describe(e){
     const errors={
@@ -124,6 +143,7 @@ function driverAccount({root,tr,esc,navigate,render,getPage,getPayments,getCharg
       TOPUP_DELIVERY_UNCONFIRMED:['Check your pending top-up before paying again.','请先查看待确认的充值记录。'],
       CARD_IN_USE:['This card is used by a session awaiting settlement.','此卡有一笔充电订单正在结算，结清后可解绑。'],
       CARD_DIRECT_NOT_CONFIGURED:['Peach card payments are awaiting activation.','Peach 正式绑卡扣款待开通。'],
+      CARD_VERIFICATION_UNAVAILABLE:['Card verification is unavailable. Try again shortly or open Wallet to top up.','银行验证服务暂时不可用。请稍后再试，或前往钱包充值。'],
       WALLET_TOPUP_NOT_CONFIGURED:['Peach top-ups are not available yet.','Peach 正式充值尚未开通。'],
       INVALID_WALLET_AMOUNT:['Enter a positive rand amount with up to two decimals.','请输入大于零的兰特金额，最多两位小数。'],
       INVALID_LOGIN:['Email or password is incorrect.','邮箱或密码不正确。'],PASSWORD_INCORRECT:['Check your current password.','当前密码不正确。'],
@@ -166,13 +186,14 @@ function driverAccount({root,tr,esc,navigate,render,getPage,getPayments,getCharg
       case 'CARD_PAID':return tr('[AFE Charge] Charging ended. Your card ending '+n.last4+' was charged R '+amount+'.','【AFE Charge】充电结束，已从您尾号 '+n.last4+' 的银行卡扣款 R '+amount+'。');
       case 'WALLET_SETTLED':return n.shortfallCents?tr('[AFE Charge] Charging ended. Wallet payment applied. Outstanding: '+money(n.shortfallCents)+'.','【AFE Charge】充电结束，钱包已抵扣，剩余待补 '+money(n.shortfallCents)+'。'):
         tr('[AFE Charge] Charging ended. Your wallet was charged R '+amount+'.','【AFE Charge】充电结束，已从钱包扣款 R '+amount+'。');
-      case 'CARD_DECLINED':return tr('[AFE Charge] Card payment declined. Outstanding: R '+amount+'.','【AFE Charge】银行卡扣款失败，待支付 R '+amount+'。');
+      case 'CARD_DECLINED':return tr('Your bank declined the card payment of R'+amount+'. Open your charging order to choose another card.',
+        '银行未通过本次 R'+amount+' 扣款。请打开充电订单，选择另一张银行卡支付。');
       case 'NO_CHARGE':return tr('[AFE Charge] Charging ended. The final bill is R0.00.','【AFE Charge】充电结束，本次应付 R0.00。');
       default:return '';
     }
   }
-  function toastText(text){
-    const message=document.createElement('aside');message.className='charge-toast';message.setAttribute('role','status');
+  function toastText(text,isPaymentError=false){
+    const message=document.createElement('aside');message.className='charge-toast'+(isPaymentError?' payment-failure-toast':'');message.setAttribute('role',isPaymentError?'alert':'status');
     message.textContent=text;document.body.append(message);setTimeout(()=>message.remove(),6500);
   }
   async function loadNotifications(){
@@ -186,7 +207,7 @@ function driverAccount({root,tr,esc,navigate,render,getPage,getPayments,getCharg
       const fresh=Array.isArray(seen)?items.filter(x=>!seen.includes(x.id)).reverse():[];
       const payments=getPayments(),activeId=payments.ongoingOrder()?.id;
       const visible=fresh.filter(n=>!(n.kind==='STARTED' && n.orderId===activeId && getPage()==='station' && payments.hasDispatch()));
-      if(visible.length)toastText(visible.map(n=>(activeId && n.orderId && n.orderId!==activeId?tr('Earlier order · ','此前订单 · '):'')+notificationText(n)).join('\n'));
+      if(visible.length)toastText(visible.map(n=>(activeId && n.orderId && n.orderId!==activeId?tr('Earlier order · ','此前订单 · '):'')+notificationText(n)).join('\n'),visible.some(n=>n.kind==='CARD_DECLINED'));
       localStorage.setItem(key,JSON.stringify(items.map(x=>x.id)));
       notifications=items;notificationOwner=uid;notificationError=false;
       if(activeId && fresh.some(n=>n.orderId===activeId)){
@@ -214,18 +235,169 @@ function driverAccount({root,tr,esc,navigate,render,getPage,getPayments,getCharg
   });
   window.addEventListener('afe-charge-update',()=>{
     void loadNotifications();
-    if(getPage()==='order-info')void loadOrderDetail();
+    if(detailId())void loadOrderDetail();
   });
-  async function loadOrderDetail(){
-    const id=getPayments().orderId(),owner=profile?.user.uid,ticket=++detailRequest;
-    if(!id || !owner)return;
+  function detailId(){
+    return getPage()==='history-detail'?historyId:getPage()==='order-info'?getPayments().orderId():'';
+  }
+  function refreshVisibleBill(){
+    if(detailId() && !document.hidden && AFEMobile.online())void loadOrderDetail();
+  }
+  document.addEventListener('visibilitychange',refreshVisibleBill);
+  for(const event of ['afe-connectivity','afe-app-resume','pageshow'])window.addEventListener(event,refreshVisibleBill);
+  const billKey=(owner,id)=>'afe.bill.'+AFE_BASE_URL+'.'+owner+'.'+id;
+  function rememberedRetry(owner,id){
+    const key=billKey(owner,id);
+    let saved=retryMemory.get(key);
+    try{saved=saved || JSON.parse(sessionStorage.getItem(key));}catch{}
+    return saved && cardIds.test(saved.cardId) && billIds.test(saved.requestId)?saved:null;
+  }
+  function rememberRetry(owner,id,attempt){
+    const key=billKey(owner,id);
+    if(attempt)retryMemory.set(key,attempt);else retryMemory.delete(key);
+    try{if(attempt)sessionStorage.setItem(key,JSON.stringify(attempt));else sessionStorage.removeItem(key);}catch{}
+  }
+  function walletBill(id){
+    const owner=profile?.user.uid;
+    if(!owner)return '';
+    const key=billKey(owner,'wallet-return');
     try{
-      const {order}=await api('/me/orders/'+encodeURIComponent(id));
-      if(ticket!==detailRequest || profile?.user.uid!==owner || id!==getPayments().orderId() || order?.id!==id)return;
-      openOrder={owner,order};
-      if(getPage()==='order-info')render();
+      if(id)localStorage.setItem(key,JSON.stringify({id,until:Date.now()+3600000}));
+      const saved=JSON.parse(localStorage.getItem(key));
+      return saved?.until>Date.now() && billIds.test(saved.id)?saved.id:'';
+    }catch{return '';}
+  }
+  function detailOrder(){
+    const id=detailId(),owner=profile?.user.uid;
+    if(!id || !owner)return null;
+    if(openOrder?.owner===owner && openOrder?.order.id===id)return openOrder.order;
+    if(getPage()==='history-detail'){const selected=dashboard.selected();return selected?.id===id?selected:null;}
+    return owner===ordersOwner?orders.find(o=>o.id===id):null;
+  }
+  function showBill(result,owner,id){
+    if(profile?.user.uid!==owner || detailId()!==id || result?.order?.id!==id)return false;
+    const prior=openOrder?.owner===owner && openOrder.order.id===id?openOrder:null;
+    const knownStart=prior?.verificationStart;
+    const action=result.paymentAction?.status==='requires_customer_action'?result.paymentAction:null;
+    const verificationStart=action?.startedAt || (result.order.settlement==='PAYMENT_PENDING'?knownStart:null);
+    openOrder={owner,order:result.order,paymentAction:action,verificationStart};detailError=false;
+    const settled=result.order.settlement || result.order.status;
+    const saved=rememberedRetry(owner,id);
+    if(saved && saved.requestId===result.order.cardPaymentRetry?.lastRequestId)rememberRetry(owner,id,null);
+    if(settled==='SETTLED' || settled==='COMPLETED'){
+      rememberRetry(owner,id,null);
+      if(walletBill()===id){try{localStorage.removeItem(billKey(owner,'wallet-return'));}catch{}}
+    }
+    clearTimeout(billTimer);clearTimeout(billDeadline);
+    if(settled==='PAYMENT_PENDING' || result.paymentAction){
+      if(!document.hidden && AFEMobile.online())billTimer=setTimeout(refreshVisibleBill,7000);
+      const remaining=Date.parse(verificationStart)+60000-Date.now();
+      if(remaining>0)billDeadline=setTimeout(()=>{if(profile?.user.uid===owner && detailId()===id)render();},remaining);
+    }
+    render();return true;
+  }
+  async function loadOrderDetail(){
+    const id=detailId(),owner=profile?.user.uid,ticket=++detailRequest;
+    if(!billIds.test(id) || !owner)return false;
+    try{
+      const result=await api('/me/orders/'+encodeURIComponent(id));
+      return ticket===detailRequest && showBill(result,owner,id);
     }catch{
-      if(ticket===detailRequest && profile?.user.uid===owner && getPage()==='order-info')await loadOrders();
+      if(ticket===detailRequest && profile?.user.uid===owner && detailId()===id){
+        detailError=true;render();
+        clearTimeout(billTimer);
+        if(openOrder?.order?.settlement==='PAYMENT_PENDING' && !document.hidden && AFEMobile.online())billTimer=setTimeout(refreshVisibleBill,10000);
+      }
+      return false;
+    }
+  }
+  function billCards(order){
+    return (profile?.cards || []).filter(c=>c.direct && cardIds.test(c.id) && c.id!==order.cardPaymentRetry?.excludedCardId);
+  }
+  function syncBillSelection(view){
+    if(!billForm?.choose || billForm.owner!==profile?.user.uid || billForm.id!==detailId())return;
+    const input=view.querySelector('form[data-account-form="pay-bill"] select[name="cardId"]');
+    if(input && billForm.cardId && Array.from(input.options).some(o=>o.value===billForm.cardId))input.value=billForm.cardId;
+  }
+  function billPanel(order){
+    if(!order || order.funding!=='card')return '';
+    const id=order.id,status=order.settlement || order.status;
+    const same=openOrder?.owner===profile?.user.uid && openOrder?.order===order;
+    const verification=same && openOrder.paymentAction;
+    const mayVerify=verification && (!verification.expiresAt || Date.parse(verification.expiresAt)>Date.now());
+    const state=billForm?.id===id && billForm.owner===profile?.user.uid?billForm:null;
+    const message=state?.message?'<p role="status">'+esc(state.message)+'</p>':'';
+    const check=action('bill-check',tr('Check payment status','查询付款状态'),id);
+    if(status==='PAYMENT_PENDING' || verification){
+      const late=same && Date.now()-Date.parse(openOrder.verificationStart)>=60000;
+      const text=late?tr('Verification timed out. Your bank has not confirmed the payment yet.','验证超时，银行尚未确认扣款结果。'):
+        verification?tr('Complete the verification with your bank.','请完成银行验证。'):tr('Waiting for your bank to confirm payment.','正在等待银行确认付款。');
+      return '<section class="'+(late?'payment-alert':'acct-item')+'" role="'+(late?'alert':'status')+'"><p>'+text+'</p>'+
+        (mayVerify && !state?.busy?action('bill-verify',tr('Resume bank verification','继续银行验证'),id):'')+check+message+'</section>';
+    }
+    if(status!=='PAYMENT_REQUIRED' || !Number.isSafeInteger(order.outstandingCents) || order.outstandingCents<=0)return message;
+    const canRetry=same && order.cardPaymentRetry?.enabled===true;
+    const prior=rememberedRetry(profile.user.uid,id);
+    const unknown=!!prior;
+    const outcome=order.cardPaymentRetry?.lastStatus;
+    const alert=unknown?tr('We are confirming your last payment request. Check its status before trying again.','上次付款请求的结果待确认，请先查询付款状态。'):
+      outcome==='expired'?tr('Verification timed out. You were not charged for this attempt.','验证超时，本次未扣款。'):
+      outcome==='cancelled'?tr('Verification was cancelled. You were not charged for this attempt.','验证已取消，本次未扣款。'):
+      outcome==='unavailable'?tr('Payment could not be started. Please try again.','暂时未能发起付款，请重试。'):
+      tr('Your bank declined the card payment. Choose another card to pay this bill.','银行未通过本次扣款，请更换银行卡支付此账单。');
+    let controls='';
+    if(state?.busy)controls='<p role="status">'+tr('Checking payment…','正在确认付款…')+'</p>';
+    else if(unknown && canRetry){
+      const masked=profile.cards.find(c=>c.id===prior.cardId)?.last4;
+      controls=check+action('bill-continue',tr('Continue the original payment','继续确认原付款')+(masked?' · '+esc(masked):''),id);
+    }else if(canRetry && state?.choose){
+      const cards=billCards(order);
+      if(cards.length)controls='<form class="acct-form" data-account-form="pay-bill" data-order="'+esc(id)+'"><label class="acct-field">'+tr('Choose a different card','选择另一张银行卡')+
+        '<select class="app-select" name="cardId" required><option value="">'+tr('Select card','请选择银行卡')+'</option>'+
+        cards.map(c=>'<option value="'+esc(c.id)+'">'+esc(c.brand)+' ···· '+esc(c.last4)+'</option>').join('')+
+        '</select></label><button type="submit" class="acct-primary">'+tr('Pay ','确认支付 ')+money(order.outstandingCents)+'</button></form>';
+      else controls='<p>'+tr('Link another card in Wallet, then return to this bill.','请先到钱包绑定另一张卡，再返回本账单付款。')+'</p>';
+    }else if(canRetry)controls=action('bill-choose',tr('Retry payment for this bill','重新支付此账单'),id);
+    else if(detailError || unknown)controls=check;
+    else if(same)controls='<p>'+tr('Card repayment is currently unavailable.','银行卡补付服务暂未开放。')+'</p>';
+    const walletLink=state?.busy?'':action('bill-wallet',tr('Manage cards in Wallet','前往钱包管理银行卡'),id);
+    return '<section class="payment-alert" role="alert"><strong>'+tr(unknown?'Payment status':'Payment failed',unknown?'付款状态':'支付失败')+'</strong><p>'+alert+'</p><p>'+
+      tr('Outstanding','待支付金额')+' <strong>'+money(order.outstandingCents)+'</strong></p>'+controls+walletLink+message+'</section>';
+  }
+  async function openBillVerification(result){
+    const address=new URL(result.paymentAction.url);
+    if(address.origin!==new URL(AFE_BASE_URL).origin || address.username || address.password || address.hash ||
+       address.pathname!=='/api/cards/repay/page' || !/^[\w-]{43}$/.test(address.searchParams.get('state') || '') ||
+       Array.from(address.searchParams).length!==1)throw Error('Invalid verification URL');
+    await AFEMobile.checkout(address.href);
+  }
+  async function billPay(id,cardId,resume=false){
+    const order=detailOrder(),owner=profile?.user.uid;
+    if(!owner || id!==detailId() || !billIds.test(id) || billForm?.busy || order?.cardPaymentRetry?.enabled!==true ||
+       order.funding!=='card' || (order.settlement || order.status)!=='PAYMENT_REQUIRED')return;
+    const saved=rememberedRetry(owner,id);
+    if(resume?!saved:saved || !billCards(order).some(c=>c.id===cardId))return;
+    const attempt=saved || {cardId,requestId:crypto.randomUUID()};
+    const state=billForm={id,owner,busy:true,choose:false};
+    rememberRetry(owner,id,attempt);render();
+    try{
+      const result=await api('/me/orders/'+encodeURIComponent(id)+'/retry-payment','POST',attempt);
+      if(result?.order?.id!==id || !['SETTLED','PAYMENT_REQUIRED','PAYMENT_PENDING'].includes(result.order.settlement))throw Error('Unconfirmed order');
+      rememberRetry(owner,id,null);
+      if(profile?.user.uid!==owner || detailId()!==id)return;
+      ++detailRequest;
+      showBill(result,owner,id);
+      if(result.paymentAction)await openBillVerification(result);
+      else if(result.order.settlement==='SETTLED')toastText(tr('Your bill has been paid.','本账单已支付。'));
+    }catch(e){
+      if(['CARD_RETRY_NOT_AVAILABLE','CARD_RETRY_PENDING','CHOOSE_ANOTHER_CARD','CARD_RETRY_REQUEST_CHANGED','LINK_CARD_FIRST','CARD_DIRECT_NOT_CONFIGURED'].includes(e.code))rememberRetry(owner,id,null);
+      if(profile?.user.uid!==owner || detailId()!==id)return;
+      state.message=['CHOOSE_ANOTHER_CARD','LINK_CARD_FIRST'].includes(e.code)?tr('Choose another linked card.','请选择另一张已绑定的银行卡。'):
+        tr('We could not confirm this payment. Check its status.','暂时无法确认本次付款，请查询付款状态。');
+      await loadOrderDetail();
+    }finally{
+      state.busy=false;
+      if(profile?.user.uid===owner && detailId()===id)render();
     }
   }
   async function exportData(){
@@ -248,15 +420,23 @@ function driverAccount({root,tr,esc,navigate,render,getPage,getPayments,getCharg
         announce(tr('Could not export your data. Please try again.','导出未完成，请重试。'),true);
     }finally{exporting=false;if(getPage()==='settings')render();}
   }
-  async function refresh(){profile=await api('/me');void loadNotifications();return profile;}
+  async function refresh(){
+    profile=await api('/me');void loadNotifications();
+    if(cardLinkReturn)await bindingStatus.restore(returnedBinding,true);
+    else void bindingStatus.restore(null,false);
+    return profile;
+  }
   async function loadOrders(){
+    const owner=profile?.user.uid;
+    if(!owner)return;
+    if(ordersOwner!==owner){ordersOwner=owner;orders=[];}
     const n=++ordersLoad;ordersState='loading';render();
-    try{const value=await api('/me/orders');if(n!==ordersLoad)return;orders=value.orders;ordersState='ready';}
-    catch{if(n===ordersLoad)ordersState='error';}
-    finally{if(n===ordersLoad && ['home','orders','order-info'].includes(getPage()))render();}
+    try{const value=await api('/me/orders');if(n!==ordersLoad || owner!==profile?.user.uid)return;orders=value.orders;ordersState='ready';}
+    catch{if(n===ordersLoad && owner===profile?.user.uid)ordersState='error';}
+    finally{if(n===ordersLoad && owner===profile?.user.uid && ['home','orders','order-info'].includes(getPage()))render();}
   }
   function ongoingOrder(exclude){
-    return orders.find(o=>o.id!==exclude && o.target && ['IN_PROGRESS','AWAITING_CDR'].includes(o.settlement));
+    return ordersOwner===profile?.user.uid?orders.find(o=>o.id!==exclude && o.target && ['IN_PROGRESS','AWAITING_CDR'].includes(o.settlement)):null;
   }
   async function loadWallet(){
     const uid=profile?.user.uid,n=++walletRequest;
@@ -328,13 +508,15 @@ function driverAccount({root,tr,esc,navigate,render,getPage,getPayments,getCharg
   function enter(page){
     if(page!=='invoice')invoices.leave();
     notice='';
+    ++detailRequest;clearTimeout(billTimer);clearTimeout(billDeadline);detailError=false;
+    if(!billForm?.busy)billForm=null;
     clearTimeout(resendTimer);
     if(page==='orders' && profile)dashboard.enter();else dashboard.leave();
     if(['home','wallet','station'].includes(page) && profile)void loadWallet();
     if(page==='wallet-refunds' && profile)refunds.enter();
     if(page==='notifications' && profile)void loadNotifications();
     if(page==='home' && profile)void loadOrders();
-    if(page==='order-info' && profile)void loadOrderDetail();
+    if((page==='order-info' || page==='history-detail') && profile)void loadOrderDetail();
     if(['register','email-verify','forgot'].includes(page))void checkMail();
   }
   function purposeForPage(){
@@ -445,6 +627,7 @@ function driverAccount({root,tr,esc,navigate,render,getPage,getPayments,getCharg
     if(page==='account-loading')return card('<p role="status">'+tr('Checking your sign-in…','正在验证登录状态…')+'</p>');
     if(page==='information-officer')return officerPage();
     if(publicPages.has(page))return authScreen(page);
+    if(!profile && (page==='history-detail' || page==='order-info'))return validating?screen('account-loading'):authScreen('login');
     if(!profile)return '';
     if(page==='invoice')return invoices.screen();
     const {user,vehicles,cards}=profile;
@@ -495,13 +678,13 @@ function driverAccount({root,tr,esc,navigate,render,getPage,getPayments,getCharg
         (notificationError?'<p>'+tr('Notifications could not be loaded.','暂时无法读取通知。')+'</p>':'')+action('reload-notifications',tr('Refresh','刷新')));
     }
     if(page==='wallet-refunds')return back('wallet',tr('Wallet','钱包'))+title(tr('Refund to original card','原路退款'))+feedback()+refunds.screen();
-    if(page==='wallet')return title(tr('Wallet','钱包'))+walletPanel()+card('<h2>'+tr('Payment methods','支付方式')+'</h2>'+
+    if(page==='wallet')return title(tr('Wallet','钱包'))+(walletBill()?action('bill-return',tr('Return to unpaid bill','返回待支付账单'),walletBill()):'')+walletPanel()+card('<h2>'+tr('Payment methods','支付方式')+'</h2>'+
       (cards.length?cards.map(c=>'<article class="acct-item"><p>'+esc(c.brand)+' ···· '+esc(c.last4)+'</p>'+action('unlink',tr('Unlink card','解绑银行卡'),c.id)+'</article>').join(''):
       '<p>'+tr('No linked cards.','尚未绑定银行卡。')+'</p>')+
       cardBinding())+(getPayments().hasOrder()?getPayments().card(null):'');
     if(page==='order-info'){
       const id=getPayments().orderId(),target=getPayments().target();
-      const order=openOrder?.owner===profile?.user.uid && openOrder?.order.id===id?openOrder.order:orders.find(o=>o.id===id);
+      const order=detailOrder();
       const live=getPayments().settlementView(id),incident=order?.session_error===true || live?.session_error===true;
       const finalEnergy=Number.isSafeInteger(order?.costCents)?order.energyKwh:Number.isSafeInteger(live?.costCents)?live.energyKwh:null;
       const readings=[order?.energyKwh,live?.energyKwh].filter(n=>Number.isFinite(n) && n>=0);
@@ -520,11 +703,16 @@ function driverAccount({root,tr,esc,navigate,render,getPage,getPayments,getCharg
         (stop?'<p>'+tr('Automatic stop target','自动停充目标')+' · '+driverStopTargetLabel(stop)+
           (order?.limitStop?' · '+tr('Stop requested at target','达到目标后已请求停充'):'')+'</p>':'')+
         (Number.isSafeInteger(order?.fundedCents)?'<p>'+tr('Paid from station test credit','本站试充额度抵扣')+' '+money(order.fundedCents)+'</p>':'')+
-        (order?invoiceAction(order,tr,esc):'')+
+        billPanel(order)+(order?invoiceAction(order,tr,esc):'')+
         (target?.location_id==='ZA41020001000001'?'<a class="text-action" href="tel:+27687259103">'+tr('Contact station','联系场站')+' · +27 68 725 9103</a>':'')+feedback());
     }
     if(page==='orders')return dashboard.screen()+feedback();
-    if(page==='history-detail')return dashboard.detail() || back('orders',tr('Orders','订单'));
+    if(page==='history-detail'){
+      const order=detailOrder();
+      return dashboard.detail(order,billPanel(order)) || back('orders',tr('Orders','订单'))+
+        (detailError?'<p role="alert">'+tr('Could not load this bill.','暂时无法读取本账单。')+'</p>'+action('bill-check',tr('Try again','重试'),historyId):
+          '<p role="status">'+tr('Loading your bill…','正在读取本账单…')+'</p>');
+    }
     return '';
   }
   function officerPage(){
@@ -561,6 +749,7 @@ function driverAccount({root,tr,esc,navigate,render,getPage,getPayments,getCharg
     const f=event.target,op=f.dataset.accountForm;if(!op)return false;
     event.preventDefault();if(working)return true;
     const v=Object.fromEntries(new FormData(f)),btn=f.querySelector('[type="submit"]');
+    if(op==='pay-bill'){await billPay(f.dataset.order,v.cardId);return true;}
     if(op==='invoice-recipient'){await invoices.submit(v);return true;}
     if(['register','reset','password'].includes(op)){
       if(v.password!==v.confirm){announce(describe({code:'PASSWORD_CONFIRM'}),true);return true;}
@@ -578,10 +767,11 @@ function driverAccount({root,tr,esc,navigate,render,getPage,getPayments,getCharg
         const context=checkoutContext();
         const result=await api('/me/cards/bind','POST',{consent:'afe-variable-charge-v1'}),url=new URL(result.url);
         if(url.origin!==new URL(AFE_BASE_URL).origin || url.pathname!=='/api/cards/bind/page' || !/^[\w-]{43}$/.test(url.searchParams.get('state') || ''))throw new Error('Invalid card binding address');
-        try {
-          rememberCheckout(cardReturnKey,context,{flow:crypto.randomUUID()});
-        } catch {}
+        if(context.owner!==profile?.user.uid)return true;
+        bindingStatus.begin(result,context.owner);
+        rememberCheckout(cardReturnKey,context,{flow:cardIds.test(result.bindingId || '')?result.bindingId:crypto.randomUUID()});
         await AFEMobile.checkout(url.href);
+        f.closest('dialog')?.close();
       }else if(op==='wallet-refund'){
         await refunds.submit(v.amount);
       }else if(op==='topup'){
@@ -626,7 +816,10 @@ function driverAccount({root,tr,esc,navigate,render,getPage,getPayments,getCharg
       else if(op==='delete'){await api('/me','DELETE',{password:v.password,confirm:true});AFEAuth.end();}
     } catch(e){
       if(e.code==='INVALID_REGISTER_TOKEN'){sessionStorage.removeItem(codeKey);render();}
-      announce(mailError(e,purposeForPage()),true);
+      if(op==='bind-card'){
+        const known=['CARD_DIRECT_NOT_CONFIGURED','CARD_VERIFICATION_UNAVAILABLE'].includes(e.code);
+        announce(known?describe(e):tr('Could not open bank verification. Check your connection and try linking your card again.','未能打开银行验证页面。请检查网络后重新绑卡。'),true,true);
+      }else announce(mailError(e,purposeForPage()),true);
     } finally {
       working=false;
       if(btn.isConnected){btn.textContent=label;btn.disabled=false;}
@@ -662,7 +855,33 @@ function driverAccount({root,tr,esc,navigate,render,getPage,getPayments,getCharg
     if(op==='invoice-print')return window.print();
     if(op==='invoice-html')return invoices.save();
     if(op.startsWith('orders-'))return dashboard.action(op,id);
-    if(op==='history-order' && dashboard.select(id)){navigate('history-detail');return;}
+    if(op==='history-order' && dashboard.select(id)){historyId=id;navigate('history-detail');return;}
+    if(op==='bill-return' && profile && billIds.test(id) && id===walletBill()){historyId=id;navigate('history-detail');return;}
+    if(op.startsWith('bill-')){
+      const owner=profile?.user.uid;
+      if(!owner || id!==detailId() || !billIds.test(id))return;
+      if(op==='bill-wallet'){walletBill(id);navigate('wallet');return;}
+      if(op==='bill-check'){await loadOrderDetail();return;}
+      if(op==='bill-continue'){await billPay(id,null,true);return;}
+      if(billForm?.busy)return;
+      if(op==='bill-choose'){
+        const state=billForm={owner,id,busy:true};render();
+        try{
+          const [valid,account]=await Promise.all([loadOrderDetail(),api('/me')]);
+          if(owner!==profile?.user.uid || id!==detailId() || state!==billForm)return;
+          if(!valid || account?.user?.uid!==owner)throw Error();
+          profile=account;state.choose=true;
+        }catch{state.message=tr('Could not load your cards. Please try again.','暂时无法读取银行卡，请重试。');}
+        finally{state.busy=false;if(state===billForm && owner===profile?.user.uid && id===detailId())render();}
+      }else if(op==='bill-verify'){
+        const state=billForm={owner,id,busy:true};render();
+        try{
+          if(await loadOrderDetail() && openOrder?.paymentAction && owner===profile?.user.uid && id===detailId())await openBillVerification(openOrder);
+        }catch{state.message=tr('Could not open bank verification. Check your payment status.','未能打开银行验证，请查询付款状态。');}
+        finally{state.busy=false;if(state===billForm && owner===profile?.user.uid && id===detailId())render();}
+      }
+      return;
+    }
     if(working)return;working=true;
     try{
       if(op==='station-login'){willVisit='station';navigate('login');return;}
@@ -706,14 +925,15 @@ function driverAccount({root,tr,esc,navigate,render,getPage,getPayments,getCharg
       else if(pendingCode('reset'))initial='forgot';
     }
     let next=initial || (!profile && AFEAuth.wasSignedOut()?'login':'home');
+    if(billReturn && historyId && next==='login' && !profile)willVisit='history-detail';
     if(next==='login' && profile)next='profile';
     return target(next);
   }
   function homeSummary(){
     if(!profile?.user.uid)return {};
-    const last=orders[0];
-    return {signedIn:true,name:profile.user.name,balance:wallet?.balanceCents,recent:last && sessionLocation(last.target),ordersReady:ordersState==='ready'};
+    const current=ordersOwner===profile.user.uid,last=current && orders[0];
+    return {signedIn:true,name:profile.user.name,balance:wallet?.balanceCents,recent:last && sessionLocation(last.target),ordersReady:current && ordersState==='ready'};
   }
-  return {screen,target,enter,start,submit,act,cardBinding,takeCheckoutReturn,reconcileReturn,loadOrders,ongoingOrder,toastText,dashboardCurrent:dashboard.current,syncOrderMeter:dashboard.syncOrderMeter,savedCards:()=>profile?.cards || [],vehicles:()=>profile?.vehicles || [],owner:()=>profile?.user.uid || '',chargeControls,wallet:()=>wallet,loadWallet,homeSummary,active:()=>!!profile,hasVehicles:()=>!!profile?.vehicles?.length,
+  return {screen,target,enter,start,submit,act,cardBinding,paintVerification:bindingStatus.paint,syncBillSelection,takeCheckoutReturn,reconcileReturn,loadOrders,ongoingOrder,toastText,dashboardCurrent:dashboard.current,syncOrderMeter:dashboard.syncOrderMeter,savedCards:()=>profile?.cards || [],vehicles:()=>profile?.vehicles || [],owner:()=>profile?.user.uid || '',chargeControls,wallet:()=>wallet,loadWallet,homeSummary,active:()=>!!profile,hasVehicles:()=>!!profile?.vehicles?.length,
     handles:page=>page==='account-loading'||protectedPages.has(page)||publicPages.has(page)};
 }

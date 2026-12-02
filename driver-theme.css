@@ -128,6 +128,28 @@ body,.appview {background:var(--screen-edge);color:var(--text)}
 .app-root .station-primary.session-stop:not(:disabled),.app-root .session-stop:not(:disabled) {color:#fff;background:#ad293b}
 .app-root .app-card,.bind-sheet {border-radius:24px}
 .charge-toast {background:#0e4449}
+.payment-alert {
+  box-sizing:border-box;
+  margin:12px 0;
+  padding:14px 16px;
+  border:1px solid #f1b5b9;
+  border-inline-start:4px solid #b52132;
+  border-radius:16px;
+  background:#fff1f1;
+  color:#751525;
+  line-height:1.5;
+  overflow-wrap:anywhere;
+}
+.payment-alert :is(p,strong,h2,h3,small,.text-action) {color:inherit}
+.payment-alert p {margin:.3em 0}
+.payment-alert .text-action {min-height:44px;text-decoration:underline;text-underline-offset:3px}
+#card-verification-feedback:not([hidden]) {flex:none;max-height:38dvh;overflow:auto;margin-inline:14px}
+.charge-toast.payment-failure-toast {background:#901d30;color:white}
+html[data-theme="dark"] .payment-alert {background:#3a2127;border-color:#a64b57;border-inline-start-color:#ff8d99;color:#ffe0e4}
+.payment-alert.payment-alert--pending {background:#edf8f8;border-color:#b5d9d9;border-inline-start-color:#347c7c;color:#164b4d}
+html[data-theme="dark"] .payment-alert--pending {background:#163435;border-color:#387174;border-inline-start-color:#75c4c5;color:#ddf6f6}
+.payment-alert button {min-height:44px}
+@media(forced-colors:active) {.payment-alert {border:2px solid CanvasText}}
 @media(max-width:359px) {
   .driver-home.home-v64 {padding-inline:12px;gap:10px}
   .home-station-head {padding-inline:14px}

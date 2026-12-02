@@ -392,6 +392,7 @@
   }
   function render() {
     payments.preview.syncOwner();
+    account.paintVerification?.();
     const banner=document.getElementById('connection-banner');
     const incident=document.getElementById('session-error-banner');
     incident.hidden=!payments.incidentVisible();
@@ -426,6 +427,7 @@
         if(onHome)pageView.replaceChildren();
       }
       if(!(onHome && updateHomeAroundMap(view,content)))view.innerHTML = content;
+      account.syncBillSelection(view);
       view.querySelectorAll('details').forEach((item,i) => { if (openPanels[i]) item.open = true; });
       view.scrollTop = scroll;
       lastContent = content; renderedPage = page;

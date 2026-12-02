@@ -13,7 +13,7 @@ function ordersDashboard({root,tr,esc,render,api,owner,getPage,sessionLocation,g
     PAYMENT_REQUIRED:['Payment due','待支付'],NOT_STARTED:['Not started','待启动'],UNVERIFIED:['Awaiting verification','待核对']};
   let uid='',range='7d',from='',to='',sort='latest',metric='summary',revision=0,liveRevision=0,timer;
   let report=null,rows=[],cursor=null,more=false,failed=false,moreError=false,dateDialog=null;
-  let current=null,live=null,liveError=false,grant=null,detail=null;
+  let current=null,live=null,liveError=false,grant=null,selectedDetail=null;
   const money=n=>Number.isSafeInteger(n)?'R '+(n/100).toFixed(2):'—';
   const energy=n=>Number.isFinite(n)?String(Number(n.toFixed(3)))+' kWh':'—';
   const label=o=>tr(...(labels[o.status] || labels.UNVERIFIED));
@@ -24,7 +24,7 @@ function ordersDashboard({root,tr,esc,render,api,owner,getPage,sessionLocation,g
   function leave(){++revision;++liveRevision;clearTimeout(timer);grant=null;dateDialog?.close();}
   function enter(){
     leave();
-    if(uid!==owner()){uid=owner();range='7d';from='';to='';sort='latest';metric='summary';detail=null;}
+    if(uid!==owner()){uid=owner();range='7d';from='';to='';sort='latest';metric='summary';selectedDetail=null;}
     rows=[];report=null;current=null;live=null;liveError=false;
     if(visible()){void load(range);void pollCurrent();}
   }
@@ -300,8 +300,9 @@ function ordersDashboard({root,tr,esc,render,api,owner,getPage,sessionLocation,g
       (cursor?'<button type="button" class="rec-refresh" data-account="orders-more"'+(more?' disabled':'')+'>'+tr(more?'Loading…':'Load more',more?'正在读取…':'加载更多')+'</button>':'')+'</section></div>';
   }
   return {enter,leave,action,screen,syncOrderMeter,current:()=>current,
-    select(id){detail=rows.find(o=>o.id===id);return !!detail;},
-    detail:()=>detail && '<button class="text-action" data-page="orders">‹ '+tr('Orders','订单')+'</button><h1>'+tr('Order details','订单详情')+'</h1><section class="app-card rec-card">'+
+    select(id){selectedDetail=uid===owner()?rows.find(o=>o.id===id):null;return !!selectedDetail;},
+    selected:()=>uid===owner()?selectedDetail:null,
+    detail:(detail=(uid===owner()?selectedDetail:null),paymentPanel='')=>detail && '<button class="text-action" data-page="orders">‹ '+tr('Orders','订单')+'</button><h1>'+tr('Order details','订单详情')+'</h1><section class="app-card rec-card">'+
       '<h2>'+station(detail)+'</h2><p>'+datetime(detail)+' · '+label(detail)+'</p>'+facts(detail)+(Number.isSafeInteger(detail.costCents)?'<p>'+tr('Final bill','最终账单')+' '+money(detail.costCents)+'</p>':'')+(detail.useTestCredit && Number.isSafeInteger(detail.fundedCents)?
       '<p>'+tr('Paid from test credit','试充额度抵扣')+' '+money(detail.fundedCents)+'</p>':'')+
       (detail.shortfallCents || detail.outstandingCents?'<p>'+tr('Outstanding balance','本单待补金额')+' '+money(detail.shortfallCents || detail.outstandingCents)+'</p>':'')+
@@ -311,5 +312,5 @@ function ordersDashboard({root,tr,esc,render,api,owner,getPage,sessionLocation,g
         driverStopTargetLabel(detail.stopCondition)+
         (detail.limitStop?' · '+tr('Stop requested at target','达到目标后已请求停充'):'')+'</p>':'')+
       (detail.lowBalanceStop?'<p>'+tr('Low-balance stop requested','已请求低余额停充')+'</p>':'')+
-      (detail.preauthAmount?'<p>'+tr('Card preauthorisation','银行卡预授权')+' R '+esc(detail.preauthAmount)+'</p>':'')+invoiceAction(detail,tr,esc)+'</section>'};
+      (detail.preauthAmount?'<p>'+tr('Card preauthorisation','银行卡预授权')+' R '+esc(detail.preauthAmount)+'</p>':'')+paymentPanel+invoiceAction(detail,tr,esc)+'</section>'};
 }
