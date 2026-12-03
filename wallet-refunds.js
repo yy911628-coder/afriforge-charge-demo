@@ -46,7 +46,8 @@ function walletRefundPage({tr,esc,api,owner,render,getPage,announce,describe,loa
       content+='<article class="acct-item">'+item+'</article>';
     }
     content+='<small>'+tr('Station test credit can only be used for charging.','本站试充额度仅可用于充电。')+'</small>';
-    const items=data.refunds.map(r=>'<article class="acct-item"><strong>'+money(r.amountCents)+' · '+label(r.state)+'</strong><p>'+date(r.createdAt)+'</p></article>').join('');
+    const items=data.refunds.map(r=>'<article class="acct-item"><strong>'+money(r.amountCents)+' · '+label(r.state)+'</strong><p>'+date(r.createdAt)+'</p>'+
+      (r.underReview?'<p>'+tr('AFE is checking this refund with Peach.','AFE 正在与 Peach 核对这笔退款。')+'</p>':'')+'</article>').join('');
     let history=items || '<p>'+tr('No refund requests yet.','暂无退款记录。')+'</p>';
     if(data.refunds.length)history+='<p>'+tr('Your bank sets the posting date.','银行卡实际到账时间以发卡行为准。')+'</p>';
     if(data.refunds.some(r=>r.state==='PENDING'))history+='<a class="text-action" href="tel:+27687259103">'+tr('Ask about a pending refund','查询处理中的退款')+' · +27 68 725 9103</a>';

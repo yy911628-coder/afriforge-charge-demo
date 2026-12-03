@@ -42,6 +42,14 @@ function productionCommands({tr, esc, pair, render, password, getOrder, getPayme
   let cancelFlight=null,statusFlight=null,cancelExpected=false,cancelError=false,chargeWon=false,wait=null,waitTimer,openPrompt=null,lastLookup=0;
   const slowText=()=>tr('The charger is responding slowly. Check that the cable is plugged in. You can keep waiting, or cancel and scan again.','桩端响应较慢，请检查是否已插好枪。您可以继续等待，或取消后重新扫码。');
   const clockKey='afe.start-wait.'+AFE_BASE_URL;
+  const submissionKey='afe.start-submission.'+AFE_BASE_URL;
+  let submission;
+  try{submission=JSON.parse(sessionStorage.getItem(submissionKey));}catch{}
+  const checkingStart=()=>!!submission && submission.id===getOrder()?.id;
+  function rememberSubmission(value){
+    submission=value;
+    try{if(value)sessionStorage.setItem(submissionKey,JSON.stringify(value));else sessionStorage.removeItem(submissionKey);}catch{}
+  }
   function savedClock(){try{return JSON.parse(sessionStorage.getItem(clockKey));}catch{return null;}}
   function saveClock(){try{sessionStorage.setItem(clockKey,JSON.stringify(wait));}catch{}}
   function clear() {
@@ -90,6 +98,8 @@ function productionCommands({tr, esc, pair, render, password, getOrder, getPayme
   const closedStart=()=>data?.wallet?.settlement==='CLOSED_UNCONFIRMED' && !knownActive();
   const declined=result=>!!result && result!=='ACCEPTED' && result!=='TIMEOUT';
   const refused=c=>declined(c?.ack) || declined(c?.callback);
+  const retryStop=()=>['REJECTED','FAILED','NOT_SUPPORTED','UNKNOWN_SESSION','EVSE_INOPERATIVE','EVSE_OCCUPIED'].includes(data?.stop?.callback ?? data?.stop?.ack);
+  const canSendStop=()=>active() && !finished() && (!data.stop || retryStop());
   const isClosed=()=>!!data && (data.cancellation==='CANCELLED' || finalBill() || cardDeclined() || closedStart() || data.wallet?.settlement==='REJECTED' ||
     (refused(data.start) && data.cancellation!=='REQUESTED' && !knownActive() && !finished()));
   function failureText(code) {
@@ -104,7 +114,7 @@ function productionCommands({tr, esc, pair, render, password, getOrder, getPayme
   }
   function mayStart(gun) {
     const p=getPayment();
-    return data?.canCommand && !uncertain && !data.cancellation && !data.start && data.session.state==='NOT_STARTED' &&
+    return data?.canCommand && !uncertain && !checkingStart() && !data.cancellation && !data.start && data.session.state==='NOT_STARTED' &&
       permitsCheckout(data.target) && ((['wallet','card'].includes(getOrder()?.funding) && data.funding===getOrder().funding) ||
       (p?.status==='AUTHORIZED' && p.attemptId===data.attemptId && same(p.target,data.target))) &&
       same(gun,data.target) && gun.standard==='IEC_62196_T2_COMBO' &&
@@ -113,8 +123,9 @@ function productionCommands({tr, esc, pair, render, password, getOrder, getPayme
   function pollSoon(began=Date.now()) {
     clearTimeout(poll);
     const waitingForBill=['wallet','card'].includes(data?.funding) && !['SETTLED','REJECTED','PAYMENT_REQUIRED'].includes(data.wallet?.settlement);
-    if (AFEMobile.online() && data?.start && !finalBill() && !cardDeclined() && !closedStart() && data.cancellation!=='CANCELLED' &&
-        (!finished() || waitingForBill) && (!refused(data.start) || knownActive() || data.cancellation==='REQUESTED') && !document.hidden) {
+    const followSession=data?.start && !finalBill() && !cardDeclined() && !closedStart() && data.cancellation!=='CANCELLED' &&
+        (!finished() || waitingForBill) && (!refused(data.start) || knownActive() || data.cancellation==='REQUESTED');
+    if (AFEMobile.online() && !document.hidden && (checkingStart() || followSession)) {
       poll=setTimeout(() => {
         if (document.hidden) return;
         if (!onStation() && document.activeElement?.matches('input,select')) {pollSoon();return;}
@@ -218,6 +229,8 @@ function productionCommands({tr, esc, pair, render, password, getOrder, getPayme
         if(cancelFlight!==ticket || getOrder()!==order)return;
       }
       retainReading(value);
+      if(checkingStart() && (value.start || (value.session.state==='NOT_STARTED' && Date.now()-submission.at>=120000)))
+        rememberSubmission(null);
       data=value;uncertain=false;observeCancellation(value);
       if(value.session_error===true)onSessionError?.();
     }catch(e){
@@ -277,7 +290,7 @@ function productionCommands({tr, esc, pair, render, password, getOrder, getPayme
       busy=false;manualRefresh=false;
       const stop=queuedStop;queuedStop=null;
       if(generation!==networkGeneration && AFEMobile.online() && getOrder()===order && !document.hidden)void query(undefined,undefined,'live');
-      else if(stop===order && getOrder()===order && active() && !uncertain && !data.stop)void send('stop-charge');
+      else if(stop===order && getOrder()===order && canSendStop() && !uncertain)void send('stop-charge');
       render();
     }
   }
@@ -286,10 +299,11 @@ function productionCommands({tr, esc, pair, render, password, getOrder, getPayme
     const starting=name==='start-charge';
     if (!order || !data?.canCommand || uncertain || !AFEMobile.online()) return;
     if(busy){
-      if(!starting && !sending && active() && !data.stop){queuedStop=order;render();}
+      if(!starting && !sending && canSendStop()){queuedStop=order;render();}
       return;
     }
-    if (starting ? !mayStart(gun) : !active() || !!data.stop) return;
+    if (starting ? !mayStart(gun) : !canSendStop()) return;
+    if(starting)rememberSubmission({id:order.id,at:Date.now()});
     clearTimeout(poll); busy=true; sending=name; error=''; render();
     try {
       const value=starting ? await AFEApi.startSession(order.pass,data.target,['wallet','card'].includes(order.funding),order.stopCondition) : await AFEApi.stopSession(order.pass,data.target);
@@ -297,14 +311,16 @@ function productionCommands({tr, esc, pair, render, password, getOrder, getPayme
       if (!safeResult(value,order) || value.attemptId!==data.attemptId || !same(value.target,data.target) ||
           !(starting?value.start:value.stop)) throw new ChargeApiError(502,'COMMAND_RESULT_UNVERIFIED');
       retainReading(value);data=value;
+      if(starting)rememberSubmission(null);
       if(value.session_error===true)onSessionError?.();
     } catch(e) {
       if (getOrder()===order) {
         error=e instanceof ChargeApiError?e.code:'COMMAND_DELIVERY_UNKNOWN'; uncertain=!starting || !failureText(error);
+        if(starting && !uncertain)rememberSubmission(null);
         if (!starting) stopUnconfirmed=true;
       }
     } finally {busy=false;sending='';render();}
-    if (getOrder()===order && (!uncertain || (starting && error==='OCPI_DELIVERY_UNCERTAIN'))) void query();
+    if (getOrder()===order && (!uncertain || starting)) void query();
     else if(getOrder()===order)pollSoon();
   }
   function durationText(began) {
@@ -383,7 +399,8 @@ function productionCommands({tr, esc, pair, render, password, getOrder, getPayme
       else if(w.settlement==='PAYMENT_PENDING')message=tr('Checking the bank card payment.','正在核实本次银行卡扣款。');
       else if(s?.status==='INVALID')message=tr('The station marked this session invalid. Contact the station.','桩端将本次会话标为无效，请联系场站。');
       else message=tr('Waiting for the final bill from the station.','正在等待桩端最终账单。');
-    }else if(stopFailed){heading=tr('Stop unconfirmed','停止结果待确认');message=tr('Check the charger display. If it is still charging, use Stop on the charger.','请核对桩屏。若仍在充电，请在桩屏停止。');}
+    }else if(retryStop() && active()){heading=tr('Stop declined','桩端拒绝了停充请求');message=tr('The session is still active. Tap Retry stop or use Stop on the charger.','本次会话仍在充电。请点“重新停止充电”，或在桩屏上停止。');}
+    else if(stopFailed){heading=tr('Stop unconfirmed','停止结果待确认');message=tr('Check the charger display. If it is still charging, use Stop on the charger.','请核对桩屏。若仍在充电，请在桩屏停止。');}
     else if(stopping){heading=tr('Stopping charging','正在停止充电');message=tr('Waiting for the charger to finish.','正在等待桩端结束');}
     else if(failed){heading=tr('Charging could not start','充电未启动');message=tr('The operator or charger declined the start. Check the charger display.','桩端或运营平台已拒绝启动，请查看桩屏提示。');}
     else if(s?.status==='ACTIVE' || chargeWon || data.cancellation==='STARTED'){
@@ -432,7 +449,7 @@ function productionCommands({tr, esc, pair, render, password, getOrder, getPayme
     }
     if(w.shortfallCents>0)body+='<p>'+tr('Outstanding balance','本单待补金额')+' '+amount(w.shortfallCents)+'</p>';
     if(w.operatorReviewCents>0)body+='<p>'+tr('Pending operator review','待运营核对差额')+' '+amount(w.operatorReviewCents)+'</p>';
-    if(w.lowBalanceStop && !ended && !closed)message=tr('The wallet is running low. AFE requested a stop.','钱包余额接近用尽，AFE 已申请停充。');
+    if(w.lowBalanceStop && !stopFailed && !ended && !closed)message=tr('The wallet is running low. AFE requested a stop.','钱包余额接近用尽，AFE 已申请停充。');
     const limit=driverStopTargetLabel(getOrder()?.stopCondition);
     if(limit)body+='<p>'+tr('Automatic stop target','自动停充目标')+' · '+limit+'</p>';
     if(w.limitStop && stopping && !stopFailed)message=tr('Your target was reached. Waiting for the charger to stop.','已达到自动停充目标，正在等待桩端停止。');
@@ -451,9 +468,9 @@ function productionCommands({tr, esc, pair, render, password, getOrder, getPayme
   }
   function sessionFooter() {
     if(!data?.start || isClosed() || finished() || ['AWAITING_CDR','PAYMENT_PENDING','PAYMENT_REQUIRED'].includes(data.wallet?.settlement) || lastSession?.status!=='ACTIVE' || !data.canCommand)return '';
-    const stopping=queuedStop || sending==='stop-charge' || data.stop;
+    const stopping=queuedStop || sending==='stop-charge' || (data.stop && !retryStop());
     return '<button type="button" class="station-primary session-stop" data-act="stop-charge"'+(stopping || uncertain || !active() || !AFEMobile.online()?' disabled':'')+'>'+
-      (stopping ? tr('Stop requested','已申请停止充电') : tr('Stop charging','停止充电'))+'</button>';
+      (stopping ? tr('Stop requested','已申请停止充电') : retryStop()?tr('Retry stop','重新停止充电'):tr('Stop charging','停止充电'))+'</button>';
   }
   function button(action,label) {
     return '<button class="rec-refresh" type="button" data-act="'+action+'"'+(busy?' disabled':'')+'>'+label+'</button>';
@@ -497,7 +514,7 @@ function productionCommands({tr, esc, pair, render, password, getOrder, getPayme
         body+='<button type="button" class="rec-refresh" data-account="order" data-id="'+esc(order.id)+'">'+tr('Resume charge controls','恢复本次充电操作')+'</button>';
       } else if (!stationView && mayStart(gun)) {
         body+=button('start-charge',tr('Start charging','启动充电'));
-      } else if (active() && data.canCommand && !data.stop && !uncertain) {
+      } else if (canSendStop() && data.canCommand && !uncertain) {
         body+=button('stop-charge',tr('Stop charging','停止充电'));
       }
     }
@@ -508,7 +525,7 @@ function productionCommands({tr, esc, pair, render, password, getOrder, getPayme
   }
   document.addEventListener('visibilitychange',()=>{
     if(document.hidden){clearInterval(displayTimer);displayTimer=null;clearTimeout(poll);return;}
-    if(getOrder() && data?.start){if(onStation())render();void query(undefined,undefined,'live');}
+    if(getOrder() && (data?.start || checkingStart())){if(onStation())render();void query(undefined,undefined,'live');}
   });
   window.addEventListener('afe-connectivity',()=>{
     networkGeneration++;clearTimeout(poll);queuedStop=null;
@@ -527,5 +544,5 @@ function productionCommands({tr, esc, pair, render, password, getOrder, getPayme
     settlementView:id=>data?.attemptId===id && id?{...data.wallet,energyKwh:data.wallet?.energyKwh??lastSession?.kwh,
       session_error:data.session_error===true,stopCondition:getOrder()?.stopCondition}:null,
     pendingRead:()=>statusFlight,recentStatus:id=>!uncertain && data?.attemptId===id && Date.now()-lastLookup<3000?data:null,
-    lastProblem:()=>failureText(error),clear,permitsCheckout,mayStart,isClosed,hasEvidence:()=>!!data,isBusy:()=>busy,hasStart:()=>!!data?.start};
+    lastProblem:()=>checkingStart()?tr('Checking whether the charger received your start request…','正在核实桩端是否收到启动请求…'):failureText(error),clear,permitsCheckout,mayStart,isClosed,hasEvidence:()=>!!data,isBusy:()=>busy,hasStart:()=>!!data?.start};
 }

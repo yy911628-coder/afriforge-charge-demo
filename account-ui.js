@@ -13,6 +13,10 @@ function driverAccount({root,tr,esc,navigate,render,getPage,getPayments,getCharg
   const money=cents=>'R'+(cents/100).toFixed(2);
   const topupKey=()=> 'afe.wallet.topup.'+AFE_BASE_URL+'.'+profile.user.uid;
   let validating=!!AFEAuth.token();
+  let waitingForAccount=false;
+  const orderTime=value=>new Date(value).toLocaleString(tr('en-ZA','zh-CN'),{
+    timeZone:'Africa/Johannesburg',timeZoneName:'short'
+  });
   const codeKey='afe.email-verification.v2.'+AFE_BASE_URL;
   let mailStatus='loading',statusRequest=0,resendTimer;
   function pendingCode(purpose) {
@@ -176,6 +180,7 @@ function driverAccount({root,tr,esc,navigate,render,getPage,getPayments,getCharg
       WALLET_TOPUP_PENDING:['You already have a pending top-up. Check it below.','已有一笔待确认充值，请查看该笔付款。'],
       TOPUP_STATUS_UNCONFIRMED:['Peach has not confirmed the payment yet. You can check again.','Peach 尚未确认这笔付款，可稍后刷新。'],
       TOPUP_DELIVERY_UNCONFIRMED:['Check your pending top-up before paying again.','请先查看待确认的充值记录。'],
+      TOPUP_NOT_STARTED:['The top-up could not be started. Please try again.','本次充值未能启动，请重试。'],
       CARD_IN_USE:['This card is used by a session awaiting settlement.','此卡有一笔充电订单正在结算，结清后可解绑。'],
       CARD_DIRECT_NOT_CONFIGURED:['Peach card payments are awaiting activation.','Peach 正式绑卡扣款待开通。'],
       CARD_VERIFICATION_UNAVAILABLE:['Card verification is unavailable. Try again shortly or open Wallet to top up.','银行验证服务暂时不可用。请稍后再试，或前往钱包充值。'],
@@ -219,6 +224,7 @@ function driverAccount({root,tr,esc,navigate,render,getPage,getPayments,getCharg
       case 'STARTED':return tr('The charger has started. Meter readings will appear as they arrive.','桩端已启动，电表读数将在上报后显示。');
       case 'TEST_CREDIT_SETTLED':return tr('Internal charging test completed. Test credit used: ','内部试充结束，本次使用运营额度 ')+money(n.fundedCents)+(n.operatorReviewCents?' · '+tr('AFE to reconcile','AFE 待核对差额')+' '+money(n.operatorReviewCents):'');
       case 'CARD_PAID':return tr('[AFE Charge] Charging ended. Your card ending '+n.last4+' was charged R '+amount+'.','【AFE Charge】充电结束，已从您尾号 '+n.last4+' 的银行卡扣款 R '+amount+'。');
+      case 'CARD_UNPAID':return tr('R'+amount+' is still due. Open the order to pay.','仍有 R'+amount+' 待支付，请打开订单补缴。');
       case 'WALLET_SETTLED':return n.shortfallCents?tr('[AFE Charge] Charging ended. Wallet payment applied. Outstanding: '+money(n.shortfallCents)+'.','【AFE Charge】充电结束，钱包已抵扣，剩余待补 '+money(n.shortfallCents)+'。'):
         tr('[AFE Charge] Charging ended. Your wallet was charged R '+amount+'.','【AFE Charge】充电结束，已从钱包扣款 R '+amount+'。');
       case 'CARD_DECLINED':return tr('Your bank declined the card payment of R'+amount+'. Open your charging order to choose another card.',
@@ -368,7 +374,8 @@ function driverAccount({root,tr,esc,navigate,render,getPage,getPayments,getCharg
     const check=action('bill-check',tr('Check payment status','查询付款状态'),id);
     if(status==='PAYMENT_PENDING' || verification){
       const late=same && Date.now()-Date.parse(openOrder.verificationStart)>=60000;
-      const text=late?tr('Verification timed out. Your bank has not confirmed the payment yet.','验证超时，银行尚未确认扣款结果。'):
+      const text=order.underReview?tr('AFE is checking this payment with Peach. We will update this order once confirmed.','AFE 正在与 Peach 核对这笔扣款，确认后会更新订单。'):
+        late?tr('Verification timed out. Your bank has not confirmed the payment yet.','验证超时，银行尚未确认扣款结果。'):
         verification?tr('Complete the verification with your bank.','请完成银行验证。'):tr('Waiting for your bank to confirm payment.','正在等待银行确认付款。');
       return '<section class="'+(late?'payment-alert':'acct-item')+'" role="'+(late?'alert':'status')+'"><p>'+text+'</p>'+
         (mayVerify && !state?.busy?action('bill-verify',tr('Resume bank verification','继续银行验证'),id):'')+check+message+'</section>';
@@ -462,7 +469,9 @@ function driverAccount({root,tr,esc,navigate,render,getPage,getPayments,getCharg
     }finally{exporting=false;if(getPage()==='settings')render();}
   }
   async function refresh(){
-    profile=await api('/me');void loadNotifications();
+    const token=AFEAuth.token(),result=await api('/me');
+    if(token!==AFEAuth.token())throw new ChargeApiError(401,'SESSION_EXPIRED');
+    profile=result;void loadNotifications();
     if(cardLinkReturn)await bindingStatus.restore(returnedBinding,true);
     else void bindingStatus.restore(null,false);
     if(cardLinkReturn)restoreBillBinding();
@@ -504,6 +513,7 @@ function driverAccount({root,tr,esc,navigate,render,getPage,getPayments,getCharg
     main+='<p>'+tr('To start charging, your balance must be above ','启动充电时，钱包余额须大于 ')+money(wallet.minimumCents)+tr('.','。')+'</p>';
     if(pending){
       main+='<p>'+tr('Pending top-up','待确认充值')+' · R'+esc(pending.amount)+'</p>'+action('check-topup',tr('Check payment','查询付款结果'),pending.id);
+      if(pending.underReview)main+='<p>'+tr('AFE is checking this top-up with Peach.','AFE 正在与 Peach 核对这笔充值。')+'</p>';
       if(pending.redirect_url)main+=action('continue-topup',tr('Continue to Peach','继续前往 Peach'));
     }else if(wallet.topupEnabled)main+=form('topup',field('amount',tr('Top-up amount (ZAR)','充值金额（兰特）'),'number','min="0.01" max="99999999.99" step="0.01" inputmode="decimal" required'),tr('Top up with Peach','使用 Peach 充值'));
     else main+='<p>'+tr('Top-ups will open when Peach activates live payments.','Peach 正式支付开通后即可充值。')+'</p>';
@@ -671,7 +681,10 @@ function driverAccount({root,tr,esc,navigate,render,getPage,getPayments,getCharg
       card(form('reset',newPw(),tr('Reset password','重置密码'))+feedback());
   }
   function screen(page){
-    if(page==='account-loading')return card('<p role="status">'+tr('Checking your sign-in…','正在验证登录状态…')+'</p>');
+    if(page==='account-loading'){
+      const message=waitingForAccount?tr('Waiting for a connection to restore your account.','正在等待连接，恢复后会自动打开您的账户。'):tr('Checking your sign-in…','正在验证登录状态…');
+      return card('<p role="status">'+message+'</p>'+(waitingForAccount?action('logout',tr('Sign out on this device','退出本机登录')):''));
+    }
     if(page==='information-officer')return officerPage();
     if(publicPages.has(page))return authScreen(page);
     if(!profile && (page==='history-detail' || page==='order-info'))return validating?screen('account-loading'):authScreen('login');
@@ -741,9 +754,9 @@ function driverAccount({root,tr,esc,navigate,render,getPage,getPayments,getCharg
       const funding=order?.useTestCredit?tr('Station test credit','本站试充额度'):order?.funding==='card'?tr('Bank card','银行卡'):order?.funding==='wallet'?tr('Wallet','钱包'):'';
       return back('station',tr('Return to charge','返回本次充电'))+title(incident?tr('Charging settlement','充电结算账单'):tr('This charging order','本次充电订单'))+card('<h2>'+esc(sessionLocation(target))+'</h2>'+
         (incident?'<p class="order-incident">'+tr('Charging was interrupted at the charger.','桩端异常断开，充电已中断。')+'</p>':'')+
-        (order?'<p>'+esc(new Date(order.createdAt).toLocaleString())+'</p>'+[vehicle?.nickname,funding].filter(Boolean).map(v=>'<p>'+esc(v)+'</p>').join(''):
+        (order?'<p>'+esc(orderTime(order.createdAt))+'</p>'+[vehicle?.nickname,funding].filter(Boolean).map(v=>'<p>'+esc(v)+'</p>').join(''):
         '<p>'+tr('Retrieving order details…','正在读取订单资料…')+'</p>')+
-        (order?.endedAt?'<p>'+tr('Charging ended','充电已结束')+' · '+esc(new Date(order.endedAt).toLocaleString(tr('en-ZA','zh-CN'),{timeZone:'Africa/Johannesburg'}))+'</p>':'')+
+        (order?.endedAt?'<p>'+tr('Charging ended','充电已结束')+' · '+esc(orderTime(order.endedAt))+'</p>':'')+
         (Number.isFinite(energy)?'<p>'+tr('Energy delivered','已充电量')+' <strong>'+esc(String(energy))+' kWh</strong></p>':'')+
         (Number.isSafeInteger(cost)?'<p>'+tr('Final cost','最终费用')+' <strong>'+money(cost)+'</strong></p>':
           incident || order?.settlement==='AWAITING_CDR'?'<p>'+tr('Waiting for the final bill.','正在等待桩端最终账单。')+'</p>':'')+
@@ -843,7 +856,7 @@ function driverAccount({root,tr,esc,navigate,render,getPage,getPayments,getCharg
         const pending=pendingCode('register');
         if(!pending?.registerToken){render();announce(describe({code:'INVALID_REGISTER_TOKEN'}),true);return true;}
         const data=await api('/auth/register','POST',{email:pending.email,password:v.password,registerToken:pending.registerToken,
-          termsAccepted:!!v.consent,privacyAccepted:!!v.consent,policyVersion:'2026-11-24-pilot'});
+          termsAccepted:!!v.consent,privacyAccepted:!!v.consent,policyVersion:'2026-12-03'});
         sessionStorage.removeItem(codeKey);AFEAuth.begin(data,false);await refresh();
         const destination=willVisit || 'home';willVisit='';emailHint='';navigate(destination);
       } else if(op==='login'){
@@ -889,6 +902,9 @@ function driverAccount({root,tr,esc,navigate,render,getPage,getPayments,getCharg
         rememberCheckout(topupReturnKey,context,{flow:invoice.id,reference:invoice.id});
         await openTopup(invoice.redirect_url);
       }
+    }catch(error){
+      if(error.code==='TOPUP_NOT_STARTED')sessionStorage.removeItem(key);
+      throw error;
     }finally{await loadWallet();}
   }
   async function reconcileReturn(ref){
@@ -956,7 +972,11 @@ function driverAccount({root,tr,esc,navigate,render,getPage,getPayments,getCharg
         if(pending)await sendCode(pending.email,purpose);else render();
         return;
       }
-      if(op==='logout'){await api('/auth/logout','POST',{});AFEAuth.end();return;}
+      if(op==='logout'){
+        if(AFEMobile.online())void api('/auth/logout','POST',{}).catch(()=>{});
+        AFEAuth.end();
+        return;
+      }
       if(op==='order'){await getPayments().resume(await api('/me/orders/'+encodeURIComponent(id)+'/resume','POST',{}));return;}
       if(op==='reload-orders'){await loadOrders();return;}
       if(op==='unlink' && confirm(tr('Unlink this card from AFE Charge?','确认从 AFE Charge 解绑这张卡吗？')))profile=await api('/me/cards/'+id,'DELETE');
@@ -966,12 +986,27 @@ function driverAccount({root,tr,esc,navigate,render,getPage,getPayments,getCharg
     }catch(e){announce(mailError(e,purposeForPage()),true);}finally{working=false;}
   }
   async function start(){
-    if(AFEAuth.token()){
-      try {await refresh();}
-      catch(e){if(e.code==='DELETION_PENDING'){profile={user:{},vehicles:[],cards:[]};initial='delete';}
-        else {initial='login';notice=describe(e);}}
+    let delay=2000;
+    while(AFEAuth.token()){
+      try {await refresh();break;}
+      catch(e){
+        if(e.code==='DELETION_PENDING'){profile={user:{},vehicles:[],cards:[]};initial='delete';break;}
+        const transient=!AFEMobile.online() || e.code==='NETWORK_OFFLINE' || e instanceof TypeError ||
+          e.name==='AbortError' || e.status===429 || e.status>=500;
+        if(!transient || profile){initial='login';notice=describe(e);break;}
+        waitingForAccount=true;render();
+        await new Promise(resolve=>{
+          function resume(){
+            if(!AFEMobile.online())return;
+            clearTimeout(timer);window.removeEventListener('afe-connectivity',resume);resolve();
+          }
+          const timer=AFEMobile.online()?setTimeout(resume,delay):null;
+          window.addEventListener('afe-connectivity',resume);
+        });
+        delay=Math.min(delay*2,30000);
+      }
     }
-    validating=false;
+    waitingForAccount=false;validating=false;
     if(profile && willVisit && !initial){initial=willVisit;willVisit='';}
     if(!initial && !profile){
       if(pendingCode('register'))initial='register';

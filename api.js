@@ -53,7 +53,7 @@ const AFEApi = (() => {
         headers, method: method || (body === undefined ? 'GET' : 'POST'),
         body: body === undefined ? undefined : JSON.stringify(body),
         credentials: 'omit', cache: 'no-store', redirect: 'error', referrerPolicy: 'no-referrer',
-        signal: controller.signal
+        signal: controller.signal, keepalive: path==='/auth/logout'
       });
       let data;
       try { data = await response.json(); } catch { throw new ChargeApiError(response.status, 'INVALID_BACKEND_RESPONSE'); }
