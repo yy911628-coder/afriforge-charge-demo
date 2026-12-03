@@ -314,6 +314,13 @@ html[data-theme=dark] .station-primary:not(:disabled) { background:#9ce2b1; colo
 .session-live-details span,.session-live-details small { display:block; color:var(--muted); font-size:.82rem; }
 .session-live-details strong { display:block; margin:.2em 0; font-size:1.25rem; font-variant-numeric:tabular-nums; }
 .session-view .session-sample { margin:.25rem 0 .65rem; font-size:.84rem; color:var(--muted); font-variant-numeric:tabular-nums; }
+.session-view .session-live-sync { display:flex; align-items:center; gap:.5rem; margin:.7rem 0 .2rem; color:var(--muted); font-size:.84rem; }
+.session-live-sync::before { content:''; flex:none; width:.5rem; height:.5rem; border-radius:50%; background:currentColor; }
+.session-live-sync.syncing::before { background:#0d9488; }
+@media (prefers-reduced-motion:no-preference) {
+  .session-live-sync.syncing::before { animation:session-live-pulse 1.8s ease-in-out infinite; }
+  @keyframes session-live-pulse { 50% { opacity:.45; transform:scale(.8); } }
+}
 .session-view .session-soc { padding:10px 14px; }
 .session-view .session-soc strong { font-size:1.25rem; }
 .session-view .session-soc small { display:block; margin-top:.25rem; color:var(--muted); }
