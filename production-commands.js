@@ -37,10 +37,10 @@ function driverMeter(previous,sample){
   else delete next.energyObservedAt;
   if(next.meterCost?.kwh!==next.kwh && previous?.meterCost?.kwh===next.kwh)next.meterCost=previous.meterCost;
   const power=sample.power, at=Date.parse(power?.at);
-  if(Number.isFinite(at) && at<=Date.now() && Number.isFinite(power.kw) && power.kw>=0){
+  if(Number.isFinite(at) && at<=Date.now() && Number.isFinite(power.kw) && (power.kw>=0 || power.source==='period')){
     const measured=power.source==='meter';
     if(measured || power.source==='period' || (['estimate','observed_average'].includes(power.source) && power.kw>0)){
-      const key=measured?'reportedPower':'averagePower';
+      const key=measured?'reportedPower':power.source==='period'?'periodPower':'averagePower';
       const prior=previous?.[key];
       if(!prior || at>Date.parse(prior.at) || (at===Date.parse(prior.at) && (measured || power.source==='period' || prior.source==='observed_average')))next[key]=power;
     }
@@ -446,22 +446,25 @@ function productionCommands({tr, esc, pair, render, password, getOrder, getPayme
     }
     let values=meterValues.awaitingBill?liveNumbers(now,false,null):meterValues;
     if(displayRoot.querySelector('[data-power-label]')){
-      const reported=lastSession.reportedPower,average=lastSession.averagePower;
-      const fresh=point=>freshPower(point,now);
-      const kw=(point,decimals)=>Number(point.kw.toFixed(decimals))+' kW';
-      const livePoint=fresh(reported)?reported:fresh(average)?average:null;
-      const point=livePoint || (average && (!reported || Date.parse(average.at)>Date.parse(reported.at))?average:reported);
-      let label=tr('Instantaneous power','瞬时功率'),value=tr('No reading yet','暂无读数'),note='';
+      const sources=[lastSession.reportedPower,lastSession.periodPower,lastSession.averagePower].filter(Boolean);
+      let livePoint=sources.find(point=>freshPower(point,now));
+      const period=lastSession.periodPower;
+      if(livePoint?.source==='meter' && period && Date.parse(period.at)>Date.parse(livePoint.at) &&
+         Math.sign(period.kw)!==Math.sign(livePoint.kw) && freshPower(period,now))livePoint=period;
+      const point=livePoint || sources.reduce((latest,p)=>!latest || Date.parse(p.at)>Date.parse(latest.at)?p:latest,null);
+      let label=tr('Instantaneous power','瞬时功率'),note='';
       if(point){
-        label=point.source==='meter'?label:point.source==='period'?tr('Reported average power','桩端平均功率'):tr('Estimated average power','区间平均功率（估算）');
+        if(point.source==='period')label=point.kw<0?tr('Average power from vehicle','车辆回送平均功率'):tr('Reported average power','桩端平均功率');
+        else if(point.source!=='meter')label=tr('Estimated average power','区间平均功率（估算）');
         if(!livePoint)label=tr('Last ','上次')+label;
-        value=kw(point,point.source==='meter'?2:1);
+        const decimals=point.source==='meter' || point.source==='period'?2:1;
+        const reading=String(Number(point.kw.toFixed(decimals)));
+        updateChargeNumber(displayRoot.querySelector('[data-power-number]'),reading);
         const source=point.source==='observed_average'?tr('From changes received by AFE · ','按 AFE 收到的电量变化估算 · '):
           point.source==='estimate'?tr('From meter readings · ','按电量变化估算 · '):tr('Charger reading · ','桩端读数 · ');
         note=source+siteClock.format(Date.parse(point.at));
       }
       write('[data-power-label]',label);
-      write('[data-power-value]',value);
       write('[data-power-note]',note);
       const online=AFEMobile.online();
       const running=online && lastLookup>0 && active() && !uncertain && !data.stop && !queuedStop && sending!=='stop-charge' &&
@@ -486,7 +489,7 @@ function productionCommands({tr, esc, pair, render, password, getOrder, getPayme
       const battery=displayRoot.querySelector('[data-charge-battery]');
       if(battery && isVehicleSoc(lastSession?.soc)){
         const percent=lastSession.soc+'%';
-        write('[data-battery-percent]',percent);
+        updateChargeNumber(displayRoot.querySelector('[data-battery-percent]'),percent);
         if(battery.style.getPropertyValue('--soc')!==percent)battery.style.setProperty('--soc',percent);
         const at=Date.parse(lastSession.socAt);
         write('[data-battery-note]',tr('Last reported by the charger','桩端最近上报')+
@@ -570,18 +573,19 @@ function productionCommands({tr, esc, pair, render, password, getOrder, getPayme
       metric(settled?tr('Amount charged','实扣金额'):finalCost?tr('Final cost','最终费用'):tr('Estimated cost','预估费用'),'cost')+'</div>';
     if(s?.status==='ACTIVE' && !ended){
       body+='<p class="session-live-sync" role="status" data-live-sync></p>';
-      body+='<div class="session-live-details"><div><span data-power-label></span><strong data-power-value></strong><small data-power-note></small></div><div><span>'+tr('Elapsed time','充电时长')+'</span><strong data-charge-duration></strong></div></div>';
+      const power=s.reportedPower || s.periodPower || s.averagePower;
+      const powerValue=power?'<b data-power-number></b> kW':tr('Waiting for vehicle data','等待车辆上报');
+      body+='<div class="session-live-details"><div><span data-power-label></span><strong data-power-value>'+powerValue+'</strong><small data-power-note></small></div><div><span>'+tr('Elapsed time','充电时长')+'</span><strong data-charge-duration></strong></div></div>';
       if(s.kwh>0 && Number.isFinite(energyTime(s)))body+='<p class="session-sample" data-meter-time></p>';
     }
     if(!closed && !failed && !ended){
       const label='<span>'+tr('Vehicle battery (SOC)','车辆电量（SOC）')+'</span>';
       if(isVehicleSoc(s?.soc)){
         body+='<div class="session-soc"><div class="session-battery" aria-hidden="true"><i data-charge-battery></i></div><div>'+label+
-          '<strong data-battery-percent></strong><small data-battery-note></small></div></div>';
+          '<strong><b data-battery-percent></b></strong><small data-battery-note></small></div></div>';
       }else{
         body+='<div class="session-soc"><div>'+label+(haveReading?'':'<b class="meter-skeleton" aria-hidden="true"></b>')+
-          '<small>'+(haveReading?tr('No SOC received for this session. Check the vehicle or charger display.','本次尚无 SOC 读数，可查看车辆仪表或桩屏。'):
-            tr('Waiting for the charger to report the vehicle battery level','等待桩端上报车辆电量'))+'</small></div></div>';
+          '<small>'+tr('Waiting for vehicle data','等待车辆上报')+'</small></div></div>';
       }
     }
     if(w.shortfallCents>0)body+='<p>'+tr('Outstanding balance','本单待补金额')+' '+amount(w.shortfallCents)+'</p>';
