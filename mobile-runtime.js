@@ -105,12 +105,27 @@ function updateChargeNumber(node,text,waitingLabel){
   }
   if(node.dataset.reading===text)return;
   const previous=node.dataset.reading;
-  node.dataset.reading=text;node.removeAttribute('role');node.removeAttribute('aria-label');
+  node.dataset.reading=text;node.setAttribute('role','img');node.setAttribute('aria-label',text);
   node.className='meter-number';
-  const now=document.createElement('i');now.textContent=text;node.replaceChildren(now);
-  if(previous && !document.hidden && !window.matchMedia('(prefers-reduced-motion: reduce)').matches){
-    const old=document.createElement('i');old.className='meter-old';old.setAttribute('aria-hidden','true');old.textContent=previous;
-    node.prepend(old);now.className='meter-new';
-    now.addEventListener('animationend',()=>{old.remove();now.className='';},{once:true});
+  const characters=Array.from(text);
+  if(!previous || node.children.length!==characters.length){
+    node.replaceChildren(...characters.map(character=>{
+      const digit=document.createElement('i');
+      digit.textContent=character;digit.setAttribute('aria-hidden','true');
+      return digit;
+    }));
+    return;
   }
+  const animate=!document.hidden && !window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  characters.forEach((character,index)=>{
+    if(character===previous[index])return;
+    const digit=node.children[index];
+    digit.textContent=character;
+    if(!animate || !/\d/.test(character))return;
+    const before=document.createElement('i'),after=document.createElement('i');
+    before.textContent=previous[index];before.className='meter-old';
+    after.textContent=character;after.className='meter-new';
+    digit.replaceChildren(before,after);
+    after.addEventListener('animationend',()=>{if(after.parentNode===digit)digit.textContent=character;},{once:true});
+  });
 }

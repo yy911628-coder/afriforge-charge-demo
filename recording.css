@@ -340,13 +340,14 @@ html[data-theme=dark] .station-primary:not(:disabled) { background:#9ce2b1; colo
 .session-soc .meter-skeleton { margin-top:.42em; font-size:1.3rem; }
 .meter-skeleton + small { display:none; }
 @keyframes meter-breathe { 50% { opacity:.4; } }
-.meter-number { display:inline-grid; overflow:hidden; vertical-align:bottom; line-height:1.15; font-variant-numeric:tabular-nums; }
-.meter-number > i { grid-area:1 / 1; font-style:normal; }
-.meter-number .meter-old { animation:meter-leave .5s ease-in-out both; pointer-events:none; }
-.meter-number .meter-new { animation:meter-enter .5s ease-in-out both; }
-@keyframes meter-leave { to { transform:translateY(-105%); opacity:0; } }
-@keyframes meter-enter { from { transform:translateY(105%); opacity:0; } }
-@media(prefers-reduced-motion:reduce) { .meter-skeleton,.meter-number > i { animation:none!important; } .meter-number .meter-old { display:none; } }
+.meter-number { display:inline-flex; vertical-align:bottom; line-height:1.15; font-variant-numeric:tabular-nums; }
+.meter-number > i { display:inline-grid; overflow:hidden; font-style:normal; }
+.meter-number > i > i { grid-area:1 / 1; font-style:normal; }
+.meter-number .meter-old { animation:meter-leave .5s ease-out both; pointer-events:none; }
+.meter-number .meter-new { animation:meter-enter .5s ease-out both; }
+@keyframes meter-leave { to { transform:translateY(-70%); opacity:0; } }
+@keyframes meter-enter { from { transform:translateY(60%); opacity:.4; } }
+@media(prefers-reduced-motion:reduce) { .meter-skeleton,.meter-number .meter-new { animation:none!important; } .meter-number .meter-old { display:none; } }
 .session-help a { display:inline-flex; align-items:center; text-decoration:underline; }
 .home-charge-action { display:flex; justify-content:space-between; align-items:center; gap:.5rem; margin:8px 12px 0; min-height:44px; padding:8px 13px; background:var(--mint); color:var(--green-deep); border:1px solid var(--green); border-radius:13px; text-align:start; font:inherit; font-weight:700; cursor:pointer; }
 .home-station-actions { display:flex; align-items:center; justify-content:space-around; gap:8px; }
