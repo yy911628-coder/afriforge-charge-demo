@@ -343,7 +343,7 @@ function productionPayments({tr, esc, pair, render, getAccount, getGun, onStatio
     return method==='wallet'?walletReady(gun):info?.cardDirectEnabled===true && !!realCard();
   }
   function readyToStart(gun){
-    if(!station.connected(gun))return false;
+    if(!station.usable(gun) || !station.connected(gun))return false;
     if(current)return !busy && !starting && !commands.isBusy() && !!commands.mayStart(gun);
     return fundingReady(gun);
   }
@@ -353,7 +353,7 @@ function productionPayments({tr, esc, pair, render, getAccount, getGun, onStatio
     if(!gun)hint=tr('Select a connector','请选择充电枪');
     else if(!current && fundingChoice==='wallet' && !walletReady(gun) && checkPreviousOrder(gun))hint=tr('Check your previous charging order','请先查看上一笔充电订单');
     else if(!station.usable(gun) && gun.status==='RESERVED')hint=tr('Start unavailable while the reservation is unverified','预约归属待确认，暂不能启动');
-    else if(gun.status==='CHARGING')hint=tr('This connector has a session in progress','此枪正在充电');
+    else if(gun.status==='CHARGING')hint=tr('Waiting for the station to release this connector','等待场站释放枪口');
     else if(!station.usable(gun))hint=tr('This connector is unavailable','此枪当前不可启动');
     else if(!station.connected(gun))hint=gun.vehicle_connection==='UNKNOWN' ?
       tr('Awaiting plug confirmation from the station','等待桩端确认连接') : tr('Connect the cable to your vehicle','请先将充电枪插入车辆');

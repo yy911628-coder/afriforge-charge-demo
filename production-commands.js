@@ -225,7 +225,7 @@ function productionCommands({tr, esc, pair, render, password, getOrder, getPayme
       chargeWon=true;cancelFlight=null;cancelExpected=false;cancelError=false;dismissPrompt();
       waitClock().requested=false;
       saveClock();
-      toast(tr('Your vehicle has started charging. The cancellation is no longer valid.','车辆已开始充电，取消请求已失效。'));
+      toast(tr('The station opened a session. Use Stop to end it.','桩端已建立会话。如需结束，请选择停止充电。'));
     }else if(value.cancellation==='CANCELLED'){
       cancelFlight=null;cancelExpected=false;dismissPrompt();waitClock().requested=false;saveClock();
       toast(tr('Start cancelled','已取消启动'));onCancelled();
@@ -376,7 +376,8 @@ function productionCommands({tr, esc, pair, render, password, getOrder, getPayme
       progress.anchor=kwh;progress.projected=kwh;progress.tick=now;
     }
     const powerAt=Date.parse(point?.at);
-    if(running && !progress.hold && point?.kw>0 && now>=stamp && now-stamp<=30000 && now>=powerAt && now-powerAt<45000){
+    if(running && !progress.hold && point?.kw>0 && (kwh>0 || point.source==='meter') &&
+       now>=stamp && now-stamp<=30000 && now>=powerAt && now-powerAt<45000){
       const from=Math.max(progress.tick,stamp,powerAt,now-1500);
       progress.projected+=point.kw*Math.max(0,now-from)/3600000;
     }
@@ -391,6 +392,10 @@ function productionCommands({tr, esc, pair, render, password, getOrder, getPayme
     return {energy:progress.shown>0 || Number.isFinite(stamp)?progress.shown.toFixed(3):null,
       price:progress.cents==null?null:'R'+(progress.cents/100).toFixed(2)};
   }
+  function freshPower(point,now){
+    const at=Date.parse(point?.at);
+    return AFEMobile.online() && now>=at && now-at<45000;
+  }
   function updateClock(){
     if(!displayRoot || document.hidden || !meterValues)return;
     write('[data-charge-duration]',durationText(lastSession?.startedAt));
@@ -402,7 +407,7 @@ function productionCommands({tr, esc, pair, render, password, getOrder, getPayme
     let values=meterValues.awaitingBill?liveNumbers(now,false,null):meterValues;
     if(displayRoot.querySelector('[data-power-label]')){
       const reported=lastSession.reportedPower,average=lastSession.averagePower;
-      const fresh=point=>point && AFEMobile.online() && now>=Date.parse(point.at) && now-Date.parse(point.at)<45000;
+      const fresh=point=>freshPower(point,now);
       const kw=(point,decimals)=>Number(point.kw.toFixed(decimals))+' kW';
       let value=reported?tr('Awaiting update','等待更新'):tr('Not reported','桩端未上报'),note='';
       if(fresh(reported)){
@@ -458,7 +463,8 @@ function productionCommands({tr, esc, pair, render, password, getOrder, getPayme
     const closed=closedStart() || cancelled, failed=!ended && !knownActive() && (refused(data.start) || w.settlement==='REJECTED');
     const stopping=!ended && (queuedStop || sending==='stop-charge' || !!data.stop);
     const stopFailed=stopping && (refused(data.stop) || stopUnconfirmed || data.stop?.callback==='TIMEOUT');
-    const receiving=matched && active() && Number.isFinite(s?.kwh) && s.kwh>0;
+    const receiving=matched && active() && ((Number.isFinite(s?.kwh) && s.kwh>0) ||
+      (s?.reportedPower?.kw>0 && freshPower(s.reportedPower,Date.now())));
     const confirmed=matched || data.start.callback==='ACCEPTED';
     const amount=c=>'R'+(c/100).toFixed(2);
     const gun=gunName(data.target) || tr('connector','充电枪');
@@ -474,14 +480,20 @@ function productionCommands({tr, esc, pair, render, password, getOrder, getPayme
       else if(w.settlement==='PAYMENT_PENDING')message=tr('Checking the bank card payment.','正在核实本次银行卡扣款。');
       else if(s?.status==='INVALID')message=tr('The station marked this session invalid. Contact the station.','桩端将本次会话标为无效，请联系场站。');
       else message=tr('Waiting for the final bill from the station.','正在等待桩端最终账单。');
-    }else if(retryStop() && active()){heading=tr('Stop declined','桩端拒绝了停充请求');message=tr('The session is still active. Tap Retry stop or use Stop on the charger.','本次会话仍在充电。请点“重新停止充电”，或在桩屏上停止。');}
+    }else if(retryStop() && active()){heading=tr('Stop declined','桩端拒绝了停充请求');message=tr('The session is still open. Tap Retry stop or use Stop on the charger.','本次会话尚未结束。请点“重新停止充电”，或在桩屏上停止。');}
     else if(stopFailed){heading=tr('Stop unconfirmed','停止结果待确认');message=tr('Check the charger display. If it is still charging, use Stop on the charger.','请核对桩屏。若仍在充电，请在桩屏停止。');}
     else if(stopping){heading=tr('Stopping charging','正在停止充电');message=tr('Waiting for the charger to finish.','正在等待桩端结束');}
     else if(failed){heading=tr('Charging could not start','充电未启动');message=tr('The operator or charger declined the start. Check the charger display.','桩端或运营平台已拒绝启动，请查看桩屏提示。');}
     else if(s?.status==='ACTIVE' || chargeWon || data.cancellation==='STARTED'){
-      heading=tr('Charging','正在充电');
-      if(uncertain || !matched)message=tr('Checking the latest charger status.','正在同步桩端最新状态。');
-      else if(!receiving)message=tr('Charging has started. Waiting for the first meter reading.','桩端已启动，正在等待首笔电表读数。');
+      if(!matched || !AFEMobile.online()){
+        heading=tr('Checking charging status','正在核实充电状态');
+        message=tr('Check the charger display for the current status.','当前状态请以桩屏为准。');
+      }else if(receiving){
+        heading=tr('Charging','正在充电');
+      }else{
+        heading=tr('Waiting for power delivery','等待确认出电');
+        message=tr('The station opened a session. We are waiting for a meter reading that confirms power delivery.','桩端已建立会话，正在等待电表确认车辆开始充电。');
+      }
     }
     else if(uncertain){heading=tr('Checking charging status','正在核实充电状态');message=tr('Waiting for current readings from the charger.','正在核实桩端最新读数。');}
     else if(confirmed){heading=tr('Waiting for meter readings','等待电表读数');message=tr('The charger accepted the start. Waiting for the meter.','桩端已受理，等待电表读数');}

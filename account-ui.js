@@ -920,6 +920,7 @@ function driverAccount({root,tr,esc,navigate,render,getPage,getPayments,getCharg
     if(op==='invoice-print')return window.print();
     if(op==='invoice-html')return invoices.save();
     if(op.startsWith('orders-'))return dashboard.action(op,id);
+    if(op==='connector-bill' && profile && billIds.test(id)){historyId=id;navigate('history-detail');return;}
     if(op==='history-order' && dashboard.select(id)){historyId=id;navigate('history-detail');return;}
     if(op==='bill-return' && profile && billIds.test(id) && id===walletBill()){historyId=id;navigate('history-detail');return;}
     if(op.startsWith('bill-')){

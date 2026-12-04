@@ -144,7 +144,7 @@
     return site.evses.flatMap(e => e.connectors.map(c => ({
       country_code:site.country_code, party_id:site.party_id, location_id:site.id, evse_uid:e.uid,
       connector_id:c.id, standard:c.standard, status:fresh?String(c.status || e.status || 'UNKNOWN').toUpperCase():'UNKNOWN', tariff:catalogError?null:c.tariff,
-      vehicle_connection:fresh?(c.vehicle_connection || 'UNKNOWN'):'UNKNOWN',
+      vehicle_connection:fresh?(c.vehicle_connection || 'UNKNOWN'):'UNKNOWN',statusUpdatedAt:e.last_updated,
       reportsPlugOnReserved:rivonia && e.connectors.length===1 && c.standard==='IEC_62196_T2_COMBO' &&
         rivoniaGuns.some(([,uid,id])=>e.uid===uid && c.id===id)
     })));
@@ -235,6 +235,15 @@
     if (!catalogRequest) catalogRequest=updateSites().finally(()=>{catalogRequest=null;});
     return catalogRequest;
   }
+  async function checkSelectedOrder(force=false){
+    if(page!=='station' || payments.hasDispatch() || document.hidden || !AFEMobile.online())return;
+    await payments.station.checkOccupied(selectedGun(),force);
+    if(page==='station')render();
+  }
+  async function refreshStation(force=false){
+    await refreshSites();
+    await checkSelectedOrder(force);
+  }
   async function updateSites() {
     loading = true; render();
     try {
@@ -279,7 +288,7 @@
     switch (raw) {
       case 'UNKNOWN': return tr('Standby / unknown','待机/未知');
       case 'AVAILABLE': return tr('Available','可用');
-      case 'CHARGING': return tr('Charging','充电中');
+      case 'CHARGING': return tr('Reported occupied','场站上报占用');
       case 'INOPERATIVE': return tr('Inoperative','不可用');
       case 'OUTOFORDER': return tr('Out of order','故障');
       case 'RESERVED': return tr('Reported reserved','平台报已预约');
@@ -466,7 +475,7 @@
     }
     const footer=page!=='station'?'':payments.hasDispatch()?payments.sessionFooter():billingCheck?
       '<button type="button" class="station-primary" disabled aria-busy="true">'+tr('Checking bills…','正在核对账单…')+'</button>':
-      account.wallet()?.has_overdue_orders && gun && payments.station.connected(gun)?
+      account.wallet()?.has_overdue_orders && payments.station.usable(gun) && payments.station.connected(gun)?
       '<span class="dock-hint">'+tr('Outstanding charging bill','有待支付的充电账单')+'</span><button type="button" class="station-primary" data-act="overdue-check">'+tr('Start charging','开始充电')+'</button>':
       payments.footer(gun,needsPlugPrompt(gun,selectedSite()));
     if(lastFooter!==footer){dock.innerHTML=footer;lastFooter=footer;}
@@ -494,12 +503,15 @@
     if(changed)launchAtStation=false;
     if(changed && page==='scan'){scanIssue=null;pendingScan=null;}
     if(changed)checkedGun='';
-    if(changed && page==='station'){scannedSiteKey='';forgetScan();payments.resetCredit();payments.station.closeSheet();}
+    if(changed && page==='station'){scannedSiteKey='';forgetScan();payments.resetCredit();payments.station.closeSheet();payments.station.resetLookup();}
     page = next;
     if(changed) account.enter(next);
     render();
     if(resumeScan)showCode(resumeScan.raw,root.querySelector('[data-scan-message]'),resumeScan.fromCamera);
-    if(changed && next==='station' && !payments.hasDispatch() && (!sourceTime || Date.now()-Date.parse(sourceTime)>8000))void refreshSites();
+    if(changed && next==='station' && !payments.hasDispatch()){
+      if(!sourceTime || Date.now()-Date.parse(sourceTime)>8000)void refreshStation();
+      else void checkSelectedOrder();
+    }
   }
   function showCode(raw, feedback = root.querySelector('[data-scan-message]'), fromCamera=false) {
     if (!feedback) return;
@@ -554,6 +566,7 @@
       if(scannedSiteKey===stationKey && ['AVAILABLE','PREPARING'].includes(gun.status))rememberScan(gun);
       history.replaceState({afeView:page,stationKey,connectorKey},'');
       render();
+      void checkSelectedOrder();
       root.querySelector('input[name="charge-connector"]:checked')?.focus({preventScroll:true});
     }
   });
@@ -602,7 +615,12 @@
         return void driverScanCamera({root,tr,onCode:(raw,feedback)=>showCode(raw,feedback,true)});
       case 'refresh-gun': {
         const gun=selectedGun();
-        if(page==='station' && gun){checkedGun=keyForGun(gun);void refreshSites();}
+        if(page==='station' && gun){checkedGun=keyForGun(gun);void refreshStation(true);}
+        return;
+      }
+      case 'connector-bill': {
+        const bill=page==='station' && payments.station.endedOrder(selectedGun());
+        if(bill)account.act('connector-bill',bill.id);
         return;
       }
       case 'refresh-scan':
@@ -663,7 +681,8 @@
     });
   function pollCatalog(){
     if(document.hidden || !AFEMobile.online())return;
-    if((page==='station' && !payments.hasDispatch()) || (page==='wallet' && pendingPaymentReturn) || (page==='home' && (!sourceTime || Date.now()-Date.parse(sourceTime)>=30000)))void refreshSites();
+    if(page==='station' && !payments.hasDispatch()){void refreshStation();return;}
+    if((page==='wallet' && pendingPaymentReturn) || (page==='home' && (!sourceTime || Date.now()-Date.parse(sourceTime)>=30000)))void refreshSites();
   }
   setInterval(pollCatalog,8000);
   window.addEventListener('afe-connectivity',()=>{
