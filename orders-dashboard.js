@@ -1,6 +1,6 @@
 'use strict';
 
-function ordersDashboard({root,tr,esc,render,api,owner,getPage,sessionLocation,getPayments}){
+function ordersDashboard({root,tr,esc,render,api,owner,getPage,sessionLocation,getPayments,recentFailure}){
   const ranges=[['7d','Last 7 days','近 7 天'],['30d','Last 30 days','近 30 天'],['year','This year','今年'],['all','All time','全部时间']];
   const views=[['summary','Overview','总览'],['spend','Spend','花费'],['energy','Energy','电量']];
   const dayMs=86400000;
@@ -18,7 +18,7 @@ function ordersDashboard({root,tr,esc,render,api,owner,getPage,sessionLocation,g
   const money=n=>Number.isSafeInteger(n)?'R '+(n/100).toFixed(2):'—';
   const energy=n=>Number.isFinite(n)?String(Number(n.toFixed(3)))+' kWh':'—';
   const unpaid=o=>o.payment_status==='UNPAID' || ((o.settlement || o.status)==='PAYMENT_REQUIRED' && o.outstandingCents>0);
-  const label=o=>unpaid(o)?tr('Unpaid','待支付'):tr(...(labels[o.status] || labels.UNVERIFIED));
+  const label=o=>unpaid(o)?tr('Unpaid','待支付'):o.earlyStartFailure && confirmedEarlyStart(o)?tr('Start failed','启动失败'):tr(...(labels[o.status] || labels.UNVERIFIED));
   const badge=o=>'<span'+(unpaid(o)?' class="order-unpaid-badge"':'')+'>'+label(o)+'</span>';
   const station=o=>esc(sessionLocation(o.target) || tr('Charging station','充电站'));
   const datetime=o=>esc(new Date(o.createdAt).toLocaleString(tr('en-ZA','zh-CN'),{dateStyle:'medium',timeStyle:'short',timeZone:'Africa/Johannesburg'}));
@@ -82,6 +82,7 @@ function ordersDashboard({root,tr,esc,render,api,owner,getPage,sessionLocation,g
       if(last>=0 && last<rows.length-1){
         const known=new Set(history.orders.map(o=>o.id));rows=history.orders.concat(rows.slice(last+1).filter(o=>!known.has(o.id)));
       }else{rows=history.orders;cursor=history.next;}
+      recentFailure?.(history.orders.find(o=>o.earlyStartFailure));
       report=summary;failed=false;
     }catch{if(version===revision && visible() && (!background || !report))failed=true;}
     finally{if(version===revision && visible())render();}
@@ -120,6 +121,7 @@ function ordersDashboard({root,tr,esc,render,api,owner,getPage,sessionLocation,g
         const value=getPayments().recentStatus(id) || await AFEApi.sessionStatus(grant.pass,true);
         if(!valid())return;
         if(value.attemptId!==id || !['country_code','party_id','location_id','evse_uid','connector_id'].every(k=>current.target?.[k]===value.target?.[k]))throw new Error();
+        if(value.wallet?.earlyStartFailure)recentFailure?.({...value.wallet,id});
         if(driverSessionError(value)){
           await getPayments().resume(grant,value);
           if(!valid())return;
@@ -358,7 +360,8 @@ function ordersDashboard({root,tr,esc,render,api,owner,getPage,sessionLocation,g
       '<p>'+tr('Paid from test credit','试充额度抵扣')+' '+money(detail.fundedCents)+'</p>':'')+
       ((detail.outstandingCents??detail.shortfallCents)>0?'<p>'+tr('Outstanding balance','本单待补金额')+' '+money(detail.outstandingCents??detail.shortfallCents)+'</p>':'')+
       (detail.operatorReviewCents?'<p>'+tr('Pending operator review','待运营核对差额')+' '+money(detail.operatorReviewCents)+'</p>':'')+
-      (detail.session_error?'<p class="order-incident">'+tr('Charging was interrupted at the charger.','桩端异常断开，充电已中断。')+'</p>':'')+
+      (detail.earlyStartFailure && confirmedEarlyStart(detail)?'<p class="order-incident">'+earlyStartMessage(detail.earlyStartFailure,tr)+'</p>':
+        detail.session_error?'<p class="order-incident">'+tr('Charging was interrupted at the charger.','桩端异常断开，充电已中断。')+'</p>':'')+
       (detail.stopCondition?'<p>'+tr('Automatic stop target','自动停充目标')+' · '+
         driverStopTargetLabel(detail.stopCondition)+
         (detail.limitStop?' · '+tr('Stop requested at target','达到目标后已请求停充'):'')+'</p>':'')+

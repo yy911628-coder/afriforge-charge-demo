@@ -49,6 +49,7 @@ function stationExperience({tr,getAccount}) {
         if(!recentEnd(endedAt))return;
         slot.following=false;
         slot.bill={id:order.id,endedAt,zero:settlement.settlement==='SETTLED' && settlement.energyKwh===0 && settlement.costCents===0};
+        if(settlement.earlyStartFailure)getAccount().recentFailure?.({...settlement,id:order.id,endedAt});
       }catch{if(valid()){slot.bill=null;slot.listAt=0;slot.grant=null;}}
       finally{slot.checkedAt=Date.now();slot.flight=null;}
     })();
@@ -115,5 +116,10 @@ function stationExperience({tr,getAccount}) {
     dialog.addEventListener('submit',event=>void account.submit(event));
     dialog.showModal();
   }
-  return {syncOwner,connected,usable,stationPlugged,banner,showBinding,closeSheet,checkOccupied,resetLookup,endedOrder};
+  function earlyCandidate(gun){
+    const order=lookup?.order;
+    return order && owner===getAccount().owner() && sameGun(gun,order.target) && !lookup.bill &&
+      ['IN_PROGRESS','AWAITING_CDR'].includes(order.settlement) && !(order.energyKwh>0)?order:null;
+  }
+  return {syncOwner,connected,usable,stationPlugged,banner,showBinding,closeSheet,checkOccupied,resetLookup,endedOrder,earlyCandidate};
 }

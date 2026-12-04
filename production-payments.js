@@ -44,6 +44,7 @@ function productionPayments({tr, esc, pair, render, getAccount, getGun, onStatio
   let capabilityError = '', signedReturnIntent = null, returnEvidence = null;
   const commands=productionCommands({tr,esc,pair,render,password,getOrder:()=>current,getPayment:()=>receipt,targetValid,acceptsStationStatus,sessionLocation,gunName,onStation,
     toast:text=>getAccount().toastText(text),onSettled:()=>navigate('order-info'),
+    onEarlyFailure:(id,reason)=>getAccount().earlyAlerts.show(id,reason),
     onSessionError(){
       const owner=getAccount().owner();
       if(!owner || !current || (current.incidentOwner===owner && current.incidentSeen))return;
@@ -481,7 +482,7 @@ function productionPayments({tr, esc, pair, render, getAccount, getGun, onStatio
       if(current || busy || starting || !targetValid(gun) || value!=='' && !stopTargets.has(value))return;
       stopDraft(gun);saveStopDraft(value);render();
     },
-    settlementView:commands.settlementView,
+    settlementView:commands.settlementView,earlyCandidate:commands.earlyCandidate,freezeEarlyStart:commands.freezeEarlyStart,
     incidentVisible:()=>!!current?.incidentSeen && !current.incidentDismissed && current.incidentOwner===getAccount().owner(),
     dismissIncident(){if(current){current.incidentDismissed=true;save();render();}},
     selectionKey(){

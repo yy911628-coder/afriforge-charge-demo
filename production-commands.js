@@ -38,7 +38,7 @@ function driverStopTargetLabel(limit){
   if(limit.kind==='amount')return 'R'+(limit.value/100).toFixed(2);
   return limit.kind==='energy'?(limit.value/1000)+' kWh':'';
 }
-function productionCommands({tr, esc, pair, render, password, getOrder, getPayment, targetValid, acceptsStationStatus, sessionLocation, gunName,onStation,onCancelled,onSettled,onSessionError,toast}) {
+function productionCommands({tr, esc, pair, render, password, getOrder, getPayment, targetValid, acceptsStationStatus, sessionLocation, gunName,onStation,onCancelled,onSettled,onSessionError,onEarlyFailure,toast}) {
   const fields = ['country_code','party_id','location_id','evse_uid','connector_id'];
   const same = (a,b) => targetValid(a) && targetValid(b) && fields.every(key => a[key]===b[key]);
   const isoTime = input => typeof input==='string' && Number.isFinite(Date.parse(input));
@@ -97,6 +97,8 @@ function productionCommands({tr, esc, pair, render, password, getOrder, getPayme
   function finished() { return endedReading(lastSession) || data?.session.state==='MATCHED' && endedReading(data.session); }
   function retainReading(value){
     const previousMeter=lastSession;
+    // A status lookup already in flight may finish after the final billing notification.
+    if(data?.attemptId===value.attemptId && data.wallet?.earlyStartFailure && finalBill() && value.wallet?.settlement!=='SETTLED')value.wallet=data.wallet;
     if(driverSessionError(value) || data?.session_error===true){
       value.session_error=true;
       if(value.session?.state==='MATCHED')value.session={...value.session,status:'COMPLETED'};
@@ -110,6 +112,20 @@ function productionCommands({tr, esc, pair, render, password, getOrder, getPayme
     }
   }
   const finalBill=()=>data?.wallet?.settlement==='SETTLED' && Number.isSafeInteger(data.wallet.costCents);
+  function freezeEarlyStart(id,reason){
+    if(!data || data.attemptId!==id || getOrder()?.id!==id)return;
+    clearTimeout(poll);clearTimeout(waitTimer);dismissPrompt();clearInterval(displayTimer);displayTimer=null;
+    progress=null;meterValues=null;queuedStop=null;
+    try{sessionStorage.removeItem(progressKey);}catch{}
+    const changed=!finalBill() || data.wallet.earlyStartFailure!==reason;
+    data.wallet={...data.wallet,settlement:'SETTLED',energyKwh:0,costCents:0,estimatedCents:0,earlyStartFailure:reason};
+    if(changed && onStation())onSettled?.();
+  }
+  function reportIncident(value){
+    if(value.wallet?.earlyStartFailure && value.wallet.settlement==='SETTLED' && value.wallet.energyKwh===0 && value.wallet.costCents===0){
+      onEarlyFailure?.(value.attemptId,value.wallet.earlyStartFailure);
+    }else if(value.session_error===true)onSessionError?.();
+  }
   const cardDeclined=()=>data?.funding==='card' && data.wallet?.settlement==='PAYMENT_REQUIRED';
   const cardDeclineMessage=()=>tr('Your bank declined the card payment. Open this bill to pay with another card.','银行拒绝了本次扣款。请打开账单，选择另一张银行卡支付。');
   const knownActive=()=>lastSession?.status==='ACTIVE' || active();
@@ -117,7 +133,7 @@ function productionCommands({tr, esc, pair, render, password, getOrder, getPayme
   const declined=result=>!!result && result!=='ACCEPTED' && result!=='TIMEOUT';
   const refused=c=>declined(c?.ack) || declined(c?.callback);
   const retryStop=()=>['REJECTED','FAILED','NOT_SUPPORTED','UNKNOWN_SESSION','EVSE_INOPERATIVE','EVSE_OCCUPIED'].includes(data?.stop?.callback ?? data?.stop?.ack);
-  const canSendStop=()=>active() && !finished() && (!data.stop || retryStop());
+  const canSendStop=()=>active() && !finished() && !finalBill() && (!data.stop || retryStop());
   const isClosed=()=>!!data && (data.cancellation==='CANCELLED' || finalBill() || cardDeclined() || closedStart() || data.wallet?.settlement==='REJECTED' ||
     (refused(data.start) && data.cancellation!=='REQUESTED' && !knownActive() && !finished()));
   function failureText(code) {
@@ -250,7 +266,7 @@ function productionCommands({tr, esc, pair, render, password, getOrder, getPayme
       if(checkingStart() && (value.start || (value.session.state==='NOT_STARTED' && Date.now()-submission.at>=120000)))
         rememberSubmission(null);
       data=value;uncertain=false;observeCancellation(value);
-      if(value.session_error===true)onSessionError?.();
+      reportIncident(value);
     }catch(e){
       if(e?.code==='ORDER_ALREADY_ENDED' && cancelFlight===ticket){
         cancelExpected=false;waitClock().requested=false;saveClock();
@@ -297,8 +313,8 @@ function productionCommands({tr, esc, pair, render, password, getOrder, getPayme
       if(data?.cancellation==='REQUESTED' && !value.cancellation)value.cancellation='REQUESTED';
       data=value; uncertain=false;lastLookup=Date.now();observeCancellation(value);pollSoon(began);
       if(wasActive!==(lastSession?.status==='ACTIVE') || previousSettlement!==data?.wallet?.settlement)window.dispatchEvent(new Event('afe-charge-update'));
-      if(value.session_error===true)onSessionError?.();
-      else if(onStation() && ((!wasSettled && finalBill()) || (cardDeclined() && previousSettlement!=='PAYMENT_REQUIRED')))onSettled?.();
+      reportIncident(value);
+      if((!value.session_error || value.wallet?.earlyStartFailure) && onStation() && ((!wasSettled && finalBill()) || (cardDeclined() && previousSettlement!=='PAYMENT_REQUIRED')))onSettled?.();
       return value;
     } catch(e) {
       if (getOrder()===order && generation===networkGeneration) { error=e instanceof ChargeApiError?e.code:'SESSION_STATUS_UNAVAILABLE'; uncertain=true;pollSoon(); }
@@ -330,7 +346,7 @@ function productionCommands({tr, esc, pair, render, password, getOrder, getPayme
           !(starting?value.start:value.stop)) throw new ChargeApiError(502,'COMMAND_RESULT_UNVERIFIED');
       retainReading(value);data=value;
       if(starting)rememberSubmission(null);
-      if(value.session_error===true)onSessionError?.();
+      reportIncident(value);
     } catch(e) {
       if (getOrder()===order) {
         error=e instanceof ChargeApiError?e.code:'COMMAND_DELIVERY_UNKNOWN'; uncertain=!starting || !failureText(error);
@@ -631,11 +647,13 @@ function productionCommands({tr, esc, pair, render, password, getOrder, getPayme
   });
   function listed(gun) { return capability?.targets.some(t=>same(t,gun))===true; }
   function permitsCheckout(gun) { return capability?.enabled===true && listed(gun); }
-  return {load,query,send,card,screen,syncScreen,sessionFooter,failureText,syncWaitView,showCancel:()=>showPrompt('confirm'),
+  return {load,query,send,card,screen,syncScreen,sessionFooter,failureText,syncWaitView,freezeEarlyStart,
+    earlyCandidate:()=>data?.start && !isClosed() && !(lastSession?.kwh>0) && !data.stop?{id:data.attemptId,startedAt:data.start.requestedAt}:null,
+    showCancel:()=>showPrompt('confirm'),
     acceptIncident(value){
       const order=getOrder();
       if(!order || !driverSessionError(value) || !safeResult(value,order))return false;
-      retainReading(value);data=value;uncertain=false;lastLookup=Date.now();pollSoon();onSessionError?.();return true;
+      retainReading(value);data=value;uncertain=false;lastLookup=Date.now();pollSoon();reportIncident(value);return true;
     },
     settlementView:id=>data?.attemptId===id && id?{...data.wallet,energyKwh:data.wallet?.energyKwh??lastSession?.kwh,
       session_error:data.session_error===true,stopCondition:getOrder()?.stopCondition}:null,

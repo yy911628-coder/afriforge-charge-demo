@@ -1,5 +1,72 @@
 'use strict';
 
+const earlyStartReason=value=>['NO_ENERGY','COMMUNICATION_TIMEOUT'].includes(value)?value:null;
+function confirmedEarlyStart(order){
+  return (order?.settlement==='SETTLED' || order?.status==='NO_ENERGY') && order.energyKwh===0 && order.costCents===0 ? earlyStartReason(order.earlyStartFailure) : null;
+}
+function earlyStartMessage(reason,tr){
+  return reason==='COMMUNICATION_TIMEOUT'?
+    tr('Communication between your vehicle and the charger timed out. No energy was delivered and you were not charged. Unplug and reconnect to try again.','车辆与充电桩通信超时。本次未充电，未产生扣费，请重新插枪重试。'):
+    tr('The session ended before energy was delivered. You were not charged. Unplug and reconnect to try again.','本次启动在出电前结束，未产生扣费。请重新插枪重试。');
+}
+function driverEarlyAlerts({owner,tr,openBill,freeze,refreshBill}){
+  let watch=null,dialog=null,dialogOwner='';
+  const shown=new Set();
+  function show(id,reason){
+    const uid=owner();
+    if(document.hidden || !uid || !id || !earlyStartReason(reason))return;
+    freeze(id,reason);
+    const key='afe.early-start.'+AFE_BASE_URL+'.'+uid;
+    let prior=[];
+    try{const saved=JSON.parse(localStorage.getItem(key));if(Array.isArray(saved))prior=saved;}catch{}
+    if(dialog?.open || shown.has(uid+'/'+id) || prior.includes(id))return;
+    const alert=document.createElement('dialog');
+    dialog=alert;dialogOwner=uid;alert.className='start-cancel-dialog early-start-dialog';
+    alert.setAttribute('role','alertdialog');alert.setAttribute('aria-labelledby','early-start-title');
+    alert.setAttribute('aria-describedby','early-start-message');
+    alert.innerHTML='<h2 id="early-start-title"></h2><p id="early-start-message"></p><div><button type="button" autofocus></button><button type="button" data-wait></button></div>';
+    alert.querySelector('h2').textContent=tr('Charging failed to start','启动失败');
+    alert.querySelector('p').textContent=earlyStartMessage(reason,tr);
+    const [close,view]=alert.querySelectorAll('button');
+    close.textContent=tr('Got it','知道了');view.textContent=tr('View bill','查看账单');
+    close.onclick=()=>alert.close();
+    view.onclick=()=>{alert.close();if(owner()===uid)openBill(id);};
+    alert.addEventListener('close',()=>{alert.remove();if(dialog===alert){dialog=null;dialogOwner='';}},{once:true});
+    document.body.append(alert);alert.showModal();
+    shown.add(uid+'/'+id);
+    try{localStorage.setItem(key,JSON.stringify([...prior.slice(-31),id]));}catch{}
+  }
+  function stop(){if(watch){clearTimeout(watch.timer);watch.controller.abort();watch=null;}}
+  function sync(order){
+    const uid=owner();
+    if(dialog?.open && dialogOwner!==uid)dialog.close();
+    const age=Date.now()-Date.parse(order?.startedAt || order?.createdAt);
+    if(!uid || !order?.id || !Number.isFinite(age) || age>=300000 || document.hidden || !AFEMobile.online() || !AFEApi.watchEarlyOrder){
+      stop();return;
+    }
+    if(watch?.uid===uid && watch.id===order.id)return;
+    stop();
+    const state=watch={id:order.id,uid,controller:new AbortController(),timer:null};
+    const deadline=Date.now()+300000-age;
+    async function next(){
+      if(state!==watch || document.hidden || owner()!==uid || !AFEMobile.online() || Date.now()>=deadline)return;
+      let delay=250;
+      try{
+        const result=await AFEApi.watchEarlyOrder(state.id,state.controller.signal);
+        if(state!==watch || owner()!==uid || document.hidden || !AFEMobile.online())return;
+        if(result.state==='FAILED' && earlyStartReason(result.earlyStartFailure)){
+          show(state.id,result.earlyStartFailure);void refreshBill(state.id,uid);return;
+        }
+        if(result.state==='CLOSED')return;
+        if(result.state!=='WAITING')delay=8000;
+      }catch{delay=8000;}
+      if(state===watch)state.timer=setTimeout(next,delay);
+    }
+    void next();
+  }
+  return {sync,show};
+}
+
 function driverAccount({root,tr,esc,navigate,render,getPage,getPayments,getChargeConnector,sessionLocation}) {
   const protectedPages=new Set(['profile','profile-edit','vehicles','vehicle-new','security','email-verify','password','delete','settings','wallet','wallet-refunds','orders','order-info','history-detail','invoice','notifications']);
   const publicPages=new Set(['login','register','forgot','reset','information-officer']);
@@ -9,6 +76,19 @@ function driverAccount({root,tr,esc,navigate,render,getPage,getPayments,getCharg
   const cardIds=/^[0-9a-f]{64}$/;
   const retryMemory=new Map();
   let profile=null,orders=[],ordersOwner='',ordersState='',willVisit='',emailHint='',notice='',working=false,ordersLoad=0;
+  const earlyAlerts=driverEarlyAlerts({owner:()=>profile?.user.uid,tr,
+    freeze:(id,reason)=>getPayments().freezeEarlyStart?.(id,reason),
+    refreshBill:async(id,uid)=>{
+      if(uid!==profile?.user.uid)return;
+      if(detailId()===id){await loadOrderDetail();return;}
+      await loadOrders();
+      if(uid===profile?.user.uid && getPayments().orderId()===id)await getPayments().checkStatus();
+    },
+    openBill:id=>{historyId=id;navigate('history-detail');}});
+  function recentFailure(order){
+    const reason=confirmedEarlyStart(order),elapsed=Date.now()-Date.parse(order?.endedAt);
+    if(reason && elapsed>=0 && elapsed<10*60*1000)earlyAlerts.show(order.id,reason);
+  }
   let wallet=null,walletState='',walletRequest=0;
   const money=cents=>'R'+(cents/100).toFixed(2);
   const topupKey=()=> 'afe.wallet.topup.'+AFE_BASE_URL+'.'+profile.user.uid;
@@ -73,7 +153,7 @@ function driverAccount({root,tr,esc,navigate,render,getPage,getPayments,getCharg
     vat.required=input.checked;vat.disabled=!input.checked;
     if(!input.checked)vat.value='';
   });
-  const dashboard=ordersDashboard({root,tr,esc,render,api,owner:()=>profile?.user.uid,getPage,sessionLocation,getPayments});
+  const dashboard=ordersDashboard({root,tr,esc,render,api,owner:()=>profile?.user.uid,getPage,sessionLocation,getPayments,recentFailure});
   let returnHandled=false;
   function checkoutContext(){
     return {owner:profile?.user.uid,connector:getPage()==='wallet' && walletBill()?null:getChargeConnector(),vehicleId:getPayments().vehicle(),
@@ -317,6 +397,7 @@ function driverAccount({root,tr,esc,navigate,render,getPage,getPayments,getCharg
   }
   function showBill(result,owner,id){
     if(profile?.user.uid!==owner || detailId()!==id || result?.order?.id!==id)return false;
+    recentFailure(result.order);
     const prior=openOrder?.owner===owner && openOrder.order.id===id?openOrder:null;
     const knownStart=prior?.verificationStart;
     const action=result.paymentAction?.status==='requires_customer_action'?result.paymentAction:null;
@@ -483,7 +564,7 @@ function driverAccount({root,tr,esc,navigate,render,getPage,getPayments,getCharg
     if(!owner)return;
     if(ordersOwner!==owner){ordersOwner=owner;orders=[];}
     const n=++ordersLoad;ordersState='loading';render();
-    try{const value=await api('/me/orders');if(n!==ordersLoad || owner!==profile?.user.uid)return;orders=value.orders;ordersState='ready';}
+    try{const value=await api('/me/orders');if(n!==ordersLoad || owner!==profile?.user.uid)return;orders=value.orders;ordersState='ready';recentFailure(orders[0]);}
     catch{if(n===ordersLoad && owner===profile?.user.uid)ordersState='error';}
     finally{if(n===ordersLoad && owner===profile?.user.uid && ['home','orders','order-info'].includes(getPage()))render();}
   }
@@ -1024,5 +1105,5 @@ function driverAccount({root,tr,esc,navigate,render,getPage,getPayments,getCharg
     return {signedIn:true,name:profile.user.name,balance:wallet?.balanceCents,recent:last && sessionLocation(last.target),ordersReady:current && ordersState==='ready'};
   }
   return {screen,target,enter,start,submit,act,cardBinding,openUnpaidOrders,paintVerification:bindingStatus.paint,syncBillSelection,takeCheckoutReturn,reconcileReturn,loadOrders,ongoingOrder,toastText,dashboardCurrent:dashboard.current,syncOrderMeter:dashboard.syncOrderMeter,savedCards:()=>profile?.cards || [],vehicles:()=>profile?.vehicles || [],owner:()=>profile?.user.uid || '',chargeControls,wallet:()=>wallet,loadWallet,homeSummary,active:()=>!!profile,hasVehicles:()=>!!profile?.vehicles?.length,
-    handles:page=>page==='account-loading'||protectedPages.has(page)||publicPages.has(page)};
+    earlyAlerts,recentFailure,handles:page=>page==='account-loading'||protectedPages.has(page)||publicPages.has(page)};
 }

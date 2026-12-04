@@ -31,13 +31,16 @@ const AFEApi = (() => {
     return new URL(path, base.origin);
   }
 
-  async function request(path, pass, body, method, needsAccount=false) {
+  async function request(path, pass, body, method, needsAccount=false, signal) {
     if(!AFEMobile.online())throw new ChargeApiError(0,'NETWORK_OFFLINE');
     const url = endpoint(path);
     const controller = new AbortController();
     const deadline = setTimeout(() => controller.abort(), path==='/me/data-export'?120000:35000);
     const readOnly=(method || (body===undefined?'GET':'POST'))==='GET';
     const onNetwork=()=>{if(!AFEMobile.online())controller.abort();};
+    const cancel=()=>controller.abort();
+    if(signal?.aborted)cancel();
+    else signal?.addEventListener('abort',cancel,{once:true});
     if(readOnly)window.addEventListener('afe-connectivity',onNetwork);
     try {
       const headers = {Accept: 'application/json'};
@@ -67,9 +70,10 @@ const AFEApi = (() => {
           ? data.error : 'BACKEND_ERROR', data.retryAfter);
       }
       return data;
-    } finally { clearTimeout(deadline);if(readOnly)window.removeEventListener('afe-connectivity',onNetwork); }
+    } finally { clearTimeout(deadline);signal?.removeEventListener('abort',cancel);if(readOnly)window.removeEventListener('afe-connectivity',onNetwork); }
   }
   return Object.freeze({
+    watchEarlyOrder:(id,signal)=>request('/me/orders/'+encodeURIComponent(id)+'/early-status',undefined,undefined,'GET',true,signal),
     account: (path,method='GET',body) => request(path,undefined,body,method,path==='/auth/logout' || path==='/me' || path.startsWith('/me/')),
     stations: () => request('/api/ocpi/stations'),
     paymentCapabilities: () => request('/api/payments/capabilities'),

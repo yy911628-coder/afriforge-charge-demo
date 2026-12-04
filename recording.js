@@ -459,6 +459,10 @@
       lastContent = content; renderedPage = page;
     }
     payments.syncScreen(view);
+    const earlyOrder=page==='station'?(payments.earlyCandidate() || payments.station.earlyCandidate(selectedGun())):
+      page==='order-info'?payments.earlyCandidate():
+      page==='orders'?account.dashboardCurrent():null;
+    account.earlyAlerts.sync(earlyOrder);
     if(page==='orders')account.syncOrderMeter(view);
     if(onHome)syncHomeMap(homeView,tr,locations,stationSheet.open,!samePage);
     stationSheet.update();
@@ -690,8 +694,9 @@
     render();
   });
   document.addEventListener('visibilitychange',()=>{
-    if(document.hidden){billingCheck=null;}
+    if(document.hidden){billingCheck=null;account.earlyAlerts.sync(null);}
     else {
+      render();
       pollCatalog();
       if(page==='home' && account.active())void account.loadOrders();
     }
