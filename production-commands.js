@@ -396,6 +396,11 @@ function productionCommands({tr, esc, pair, render, password, getOrder, getPayme
     if(!Number.isFinite(observed))return meter;
     return Number.isFinite(meter)?Math.max(observed,meter):observed;
   }
+  function hasMeterReading(s){
+    // An ACTIVE Session may repeat its opening zero with a fresh status timestamp.
+    if(!Number.isFinite(s?.kwh) || s.kwh<0)return false;
+    return s.kwh>0 || endedReading(s) || !!s.reportedPower || !!s.periodPower || Number.isFinite(Date.parse(s.meterPeriodAt));
+  }
   function liveNumbers(now,running,point){
     const s=lastSession || {},w=data.wallet || {},kwh=s.kwh,stamp=energyTime(s);
     if(!progress || progress.id!==data.attemptId){
@@ -405,9 +410,9 @@ function productionCommands({tr, esc, pair, render, password, getOrder, getPayme
       progress={id:data.attemptId,shown:own && Number.isFinite(saved.kwh)?saved.kwh:0,
         cents:own && Number.isSafeInteger(saved.cents)?saved.cents:null,tick:now};
     }
-    if(!Number.isFinite(kwh) || kwh<0 || (!kwh && !Number.isFinite(stamp) && !progress.shown)){
+    if(!hasMeterReading(s)){
       return {energy:progress.shown>0?progress.shown.toFixed(3):meterValues.energy,
-        price:progress.cents==null?meterValues.price:'R'+(progress.cents/100).toFixed(2)};
+        price:progress.shown>0 && progress.cents!=null?'R'+(progress.cents/100).toFixed(2):meterValues.price};
     }
     if(progress.anchor!==kwh){
       progress.hold=kwh<progress.shown;
@@ -427,7 +432,7 @@ function productionCommands({tr, esc, pair, render, password, getOrder, getPayme
       const extra=Number.isFinite(rate) && rate>=0?Math.round((progress.projected-kwh)*rate*100):0;
       if(Number.isSafeInteger(base+extra))progress.cents=Math.max(progress.cents??0,base+extra);
     }
-    return {energy:progress.shown>0 || Number.isFinite(stamp)?progress.shown.toFixed(3):null,
+    return {energy:progress.shown.toFixed(3),
       price:progress.cents==null?null:'R'+(progress.cents/100).toFixed(2)};
   }
   function freshPower(point,now){
@@ -473,9 +478,11 @@ function productionCommands({tr, esc, pair, render, password, getOrder, getPayme
       const sync=displayRoot.querySelector('[data-live-sync]');
       if(sync){
         const stale=Number.isFinite(stamp) && now-stamp>=45000;
-        const syncing=running && !stale;
+        const hasReading=hasMeterReading(lastSession);
+        const syncing=running && hasReading && !stale;
         sync.classList.toggle('syncing',syncing);
         write('[data-live-sync]',!online?tr('Sync paused · offline','同步已暂停 · 网络中断'):
+          !hasReading?tr('Waiting for the first meter reading','等待首笔电表读数'):
           syncing?tr('Syncing live data…','数据实时同步中…'):
           stale?tr('Waiting for a new charger reading','等待桩端新读数'):tr('Checking charger status…','正在确认桩端状态…'));
       }
@@ -539,7 +546,7 @@ function productionCommands({tr, esc, pair, render, password, getOrder, getPayme
         heading=tr('Charging','正在充电');
       }else{
         heading=tr('Waiting for power delivery','等待确认出电');
-        message=tr('The station opened a session. We are waiting for a meter reading that confirms power delivery.','桩端已建立会话，正在等待电表确认车辆开始充电。');
+        message=tr('The station opened a session. Check the charger display while AFE waits for confirmation of power delivery.','桩端已建立会话。AFE 正在等待出电读数，当前进度请看桩屏。');
       }
     }
     else if(uncertain){heading=tr('Checking charging status','正在核实充电状态');message=tr('Waiting for current readings from the charger.','正在核实桩端最新读数。');}
@@ -559,7 +566,7 @@ function productionCommands({tr, esc, pair, render, password, getOrder, getPayme
     if(cancelError && mayCancel && !cancelling)message=tr('Could not confirm cancellation. Refresh or try cancelling again.','暂时无法确认取消结果，请刷新状态或重试。');
     const metric=(label,key,unit='')=>'<div><span>'+label+'</span><strong><b data-meter-'+key+'></b>'+(unit?'<small>'+unit+'</small>':'')+'</strong></div>';
     const energy=ended && Number.isFinite(w.energyKwh)?w.energyKwh:s?.kwh;
-    const haveReading=ended || Number.isFinite(s?.kwh) && s.kwh>0;
+    const haveReading=(ended && Number.isFinite(w.energyKwh)) || hasMeterReading(s);
     const finalCost=Number.isSafeInteger(w.costCents) && w.costCents>=0;
     const covered=settled?Math.max(0,w.costCents-(w.shortfallCents || 0)-(w.operatorReviewCents || 0)):null;
     const unknown=ended?tr('Unavailable','未提供'):null;
@@ -574,7 +581,7 @@ function productionCommands({tr, esc, pair, render, password, getOrder, getPayme
     if(s?.status==='ACTIVE' && !ended){
       body+='<p class="session-live-sync" role="status" data-live-sync></p>';
       const power=s.reportedPower || s.periodPower || s.averagePower;
-      const powerValue=power?'<b data-power-number></b> kW':tr('Waiting for vehicle data','等待车辆上报');
+      const powerValue=power?'<b data-power-number></b> kW':tr('Waiting for station data','等待场站读数');
       body+='<div class="session-live-details"><div><span data-power-label></span><strong data-power-value>'+powerValue+'</strong><small data-power-note></small></div><div><span>'+tr('Elapsed time','充电时长')+'</span><strong data-charge-duration></strong></div></div>';
       if(s.kwh>0 && Number.isFinite(energyTime(s)))body+='<p class="session-sample" data-meter-time></p>';
     }
@@ -585,7 +592,7 @@ function productionCommands({tr, esc, pair, render, password, getOrder, getPayme
           '<strong><b data-battery-percent></b></strong><small data-battery-note></small></div></div>';
       }else{
         body+='<div class="session-soc"><div>'+label+(haveReading?'':'<b class="meter-skeleton" aria-hidden="true"></b>')+
-          '<small>'+tr('Waiting for vehicle data','等待车辆上报')+'</small></div></div>';
+          '<small>'+tr('Waiting for station data','等待场站读数')+'</small></div></div>';
       }
     }
     if(w.shortfallCents>0)body+='<p>'+tr('Outstanding balance','本单待补金额')+' '+amount(w.shortfallCents)+'</p>';
