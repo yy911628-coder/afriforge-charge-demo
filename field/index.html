@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="referrer" content="no-referrer">
+  <meta name="afe-release" content="v77">
+  <meta name="theme-color" content="#10583a">
+  <link rel="manifest" href="/afriforge-charge-demo/manifest.webmanifest">
+  <link rel="apple-touch-icon" href="/afriforge-charge-demo/apple-touch-icon.png">
+  <title>AFE Charge</title>
+  <style>
+    :root { color-scheme: light dark; font: 100% system-ui, sans-serif; }
+    body { display:grid; place-content:center; min-height:85vh; margin:0; padding:1.5rem; }
+    main { max-width:27rem; }
+    a { color:inherit; text-underline-offset:.18em; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>AFE Charge</h1>
+    <p id="status" role="status">Opening AFE Charge…</p>
+    <a id="open" href="https://afe-charge-production-296426724305.africa-south1.run.app/">Open AFE Charge</a>
+  </main>
+  <script>
+    (() => {
+      const origin = 'https://afe-charge-production-296426724305.africa-south1.run.app';
+      const base = '/afriforge-charge-demo/';
+      const path = location.pathname;
+      const field = [base + 'field', base + 'field/', base + 'field/index.html'].includes(path);
+      const target = new URL(field ? '/field' : '/', origin);
+      target.search = location.search;
+      target.hash = location.hash;
+      const link = document.getElementById('open');
+      link.href = target.href;
+      const chinese = /^zh\b/i.test(navigator.language);
+      if (chinese) {
+        document.documentElement.lang = 'zh';
+        document.getElementById('status').textContent = '正在打开 AFE Charge…';
+        link.textContent = '打开 AFE Charge';
+      }
+      // Discard legacy credentials on this origin. The destination authenticates independently.
+      for (const name of ['sessionStorage', 'localStorage']) {
+        try { window[name].removeItem('afe.driver.v1.' + origin); } catch {}
+      }
+      if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.register(base + 'service-worker.js', {scope:base, updateViaCache:'none'}).catch(() => {});
+      }
+      const open = () => location.replace(target.href);
+      if (navigator.onLine) open();
+      else {
+        document.getElementById('status').textContent = chinese ? '网络恢复后会自动打开。' : 'AFE Charge will open when you are back online.';
+        addEventListener('online', open, {once:true});
+      }
+    })();
+  </script>
+</body>
+</html>
