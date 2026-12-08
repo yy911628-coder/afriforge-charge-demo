@@ -552,7 +552,7 @@ function productionCommands({tr, esc, pair, render, password, getOrder, getPayme
     else if(uncertain){heading=tr('Checking charging status','正在核实充电状态');message=tr('Waiting for current readings from the charger.','正在核实桩端最新读数。');}
     else if(confirmed){heading=tr('Waiting for meter readings','等待电表读数');message=tr('The charger accepted the start. Waiting for the meter.','桩端已受理，等待电表读数');}
     else{
-      heading=tr('Start submitted for '+gun,'已提交 '+gun+'启动请求');
+      heading=tr("Start submitted for {0}", "已提交 {0}启动请求").replace('{0}', () => gun);
       message=data.start.callback==='TIMEOUT'?tr('Charger response timed out. Check this order.','桩端回应超时，请查看本次订单。'):
         data.start.ack==='ACCEPTED'?tr('The operator received your request. Waiting for the charger.','平台已收到请求，正在等待桩端确认。'):
         tr('Waiting for the operator to acknowledge your request.','正在等待平台确认收到请求。');
@@ -666,7 +666,7 @@ function productionCommands({tr, esc, pair, render, password, getOrder, getPayme
         body+=button('stop-charge',tr('Stop charging','停止充电'));
       }
     }
-    if (error) body+='<p role="alert">'+(failureText(error) || esc(error))+'</p>';
+    if (error) body+='<p role="alert">'+(failureText(error) || tr('Status unavailable','暂无状态')+' <small>('+esc(error)+')</small>')+'</p>';
     if (AFE_BASE_URL) body+=button('session-status',tr('Check charging status','查询充电状态'));
     if (!permitsCheckout(gun) && !data?.start) body+='<p>'+readiness+'</p>';
     return '<section class="rec-card"><h3>'+tr('Remote charging','远程充电')+'</h3>'+body+'</section>';

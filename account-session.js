@@ -27,12 +27,11 @@ const AFEAuth = (() => {
     if(navigator.onLine && AFEMobile.online()){location.replace(url.href);return;}
     // A first visit can go offline before a service worker controls this tab.
     // Remove all account views before waiting to load a fresh app document.
-    const chinese=document.documentElement.lang.startsWith('zh');
     const panel=document.createElement('main');
     panel.className='app-card';panel.dataset.signedOut='true';
     const heading=document.createElement('h1'),message=document.createElement('p');
-    heading.textContent=chinese?'已退出本机登录':'Signed out on this device';
-    message.textContent=chinese?'网络恢复后会自动打开登录页。':'Sign-in will open when your connection returns.';
+    heading.textContent=AFELanguage.translate('Signed out on this device','已退出本机登录');
+    message.textContent=AFELanguage.translate('Sign-in will open when your connection returns.','网络恢复后会自动打开登录页。');
     panel.append(heading,message);
     document.body.replaceChildren(panel);
     history.replaceState(null,'',url.href);

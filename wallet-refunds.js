@@ -10,7 +10,7 @@ function walletRefundPage({tr,esc,api,owner,render,getPage,announce,describe,loa
   };
   const label=state=>tr(...(labels[state] || labels.PENDING));
   const original=source=>source.card?esc(source.card.brand)+' ···· '+esc(source.card.last4):tr('Original payment card','原充值银行卡');
-  const date=value=>esc(new Date(value).toLocaleString(tr('en-ZA','zh-CN')));
+  const date=value=>esc(new Date(value).toLocaleString(tr('en-ZA','zh-CN'),{timeZone:'Africa/Johannesburg'}));
   async function load() {
     const user=owner(),n=++revision;
     if(!user)return;
@@ -60,7 +60,7 @@ function walletRefundPage({tr,esc,api,owner,render,getPage,announce,describe,loa
     if(!/^(0|[1-9]\d{0,7})(\.\d{1,2})?$/.test(value) || cents<=0 || cents>source.remainingCents){
       announce(tr('Enter an amount within the refundable balance.','请输入可退余额范围内的金额。'),true);return;
     }
-    if(!confirm(tr('Refund '+money(cents)+' to the card used for this top-up?','确认将 '+money(cents)+' 退回本次充值使用的银行卡吗？')))return;
+    if(!confirm(tr("Refund {0} to the card used for this top-up?", "确认将 {0} 退回本次充值使用的银行卡吗？").replace('{0}', () => money(cents))))return;
     const key=['afe.refund',AFE_BASE_URL,user,source.reference,source.remainingCents,cents].join(':');
     let requestId=sessionStorage.getItem(key);
     if(!requestId){requestId=crypto.randomUUID();sessionStorage.setItem(key,requestId);}

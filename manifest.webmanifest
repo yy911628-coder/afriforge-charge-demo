@@ -3,12 +3,12 @@
   "name": "AFE Charge",
   "short_name": "AFE",
   "description": "Find charging stations, manage your vehicles and view your AFE charging orders.",
-  "start_url": "./?v=afe-v74-session.1",
+  "start_url": "./?v=afe-v76-za.1",
   "scope": "./",
   "display": "standalone",
   "orientation": "portrait",
-  "background_color": "#f8fafc",
-  "theme_color": "#f8fafc",
+  "background_color": "#f5f8f5",
+  "theme_color": "#f5f8f5",
   "icons": [
     {
       "src": "./icon-192.png",

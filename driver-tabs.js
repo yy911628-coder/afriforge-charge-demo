@@ -56,8 +56,7 @@ function driverTab({page, tr, paymentCard = '', hasOrder = false, scanFeedback =
   }
   if (page === 'profile') {
     return `<h1>${tr('Profile','我的')}</h1><section class="app-card rec-card">
-      <h2>${tr('Language','语言')}</h2>
-      <button type="button" class="rec-refresh" data-act="language">${tr('切换到中文','Switch to English')}</button></section>
+      ${tabLink('settings',tr('Settings','设置'))}</section>
       ${tabLink('orders',tr('Charging orders','充电订单'))}`;
   }
   if (page === 'scan') {

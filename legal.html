@@ -2,7 +2,7 @@
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="referrer" content="no-referrer">
 <title>Account and privacy · AFE Charge</title><style>
 *{box-sizing:border-box}body{max-width:46rem;margin:0 auto;padding:1.5rem 1.2rem 4rem;color:#23352b;background:#f7f9f5;font:1rem/1.6 system-ui,sans-serif}header,nav{display:flex;flex-wrap:wrap;gap:1.2rem;align-items:center;justify-content:space-between}nav{justify-content:flex-start;padding:.8rem 0;border-block:1px solid #dfe7dd}a,button{color:#146041}section{margin:2rem 0;scroll-margin-top:1rem}button{background:white;border:1px solid #cdddcf;border-radius:.6rem;padding:.5rem 1rem;font:inherit}h1,h2{line-height:1.25}.cta{display:inline-block;background:#176543;color:white;border-radius:.65rem;padding:.55rem 1rem;text-decoration:none}
-</style></head><body><header><strong>AFE Charge</strong><button id="lang" type="button">中文</button></header>
+</style></head><body><header><strong>AFE Charge</strong></header>
 <main id="en"><h1>Account and privacy</h1><p>Effective 3 December 2026. AFE CHARGE PTY LTD (2025/927346/07), 382 Rivonia Rd, Edenburg, Sandton, Johannesburg, 2196, South Africa.</p>
 <nav><a href="#privacy">Privacy</a><a href="#terms">Terms</a><a href="#deletion">Delete account</a></nav>
 <section data-id="privacy"><h2>Privacy policy</h2><p>AFE Charge uses your email and password verifier to secure your account. If provided, your name, South African mobile number, vehicle details and preferred vehicle help manage charging. Peach handles card entry. If you consent to save a card, AFE stores a payment token, brand and last four digits. AFE links your order and vehicle to the charging session and exchanges the relevant charging reference and connector identifiers with the operator.</p><p>You can view and correct your profile, remove vehicles and unlink saved cards in the app. Download your own JSON data in Profile → Settings and legal. For access, corrections or complaints, contact the Information Officer of AFE CHARGE PTY LTD at <a href="mailto:evan@afecharge.co.za">evan@afecharge.co.za</a>. <a target="_top" href="./?account=information-officer">Contact and complaint options</a>.</p></section>
@@ -15,10 +15,12 @@
 <p>如允许定位，App 使用当前位置对附近场站排序。也可以拒绝定位并自行选站。扫码时需要使用相机，也可手动输入枪口编号。打开外部地图或导航时，相应服务商会收到目的地。AFE 使用云托管服务保存账户记录，并通过邮件服务发送验证码。你也可以向<a href="https://inforegulator.org.za/popia/">南非信息监管机构</a>提出隐私投诉。</p>
 <section data-id="terms"><h2>充电、结算与退款</h2><p>请选择与桩上标识一致的枪口，启动前查看费率、支付方式及所设限额。请在桩屏确认已经供电，结束时确认已经停止。电表读数更新及远程停止指令都可能有延迟。</p><p>充电页显示预估费用，最终费用以运营方的充电账单为准。场站试充额度仅适用于符合条件的订单。支持银行卡支付时，预授权会临时占用额度。经你同意，已绑定的银行卡可用于支付本次充电账单。可在“订单”查看明细和补缴欠款。</p><p>符合退款条件的银行卡充值可在“钱包”申请退回未使用金额，款项按原支付方式退回。如支付仍在核对或对账单有异议，请将订单号或充值参考号发送至 <a href="mailto:evan@afecharge.co.za">evan@afecharge.co.za</a>。</p></section>
 <section data-id="deletion"><h2>注销 AFE Charge 账户</h2><p>通过下方入口登录，输入当前密码并确认永久注销。也可在 App 内选择“我的 → 账户安全 → 注销账户”。如正在充电，请先结束并刷新订单状态。</p><p>注销将删除登录信息、资料、车辆、绑卡关联和个人订单列表。因对账或法定义务需保留的充电和支付记录可能继续保存。如需了解某笔记录的保留情况，请提供相应参考号并联系信息官。</p><a class="cta" target="_top" href="./?account=delete">登录并注销账户</a></section><p><a href="./" target="_top">返回 AFE Charge</a></p></main>
+<script src="./driver-language.js?v=afe-v76-za.1"></script>
 <script>
-let chinese=new URLSearchParams(location.search).get('lang')==='zh' || (!new URLSearchParams(location.search).has('lang') && navigator.language.startsWith('zh'));
-function display(){document.querySelectorAll('[data-id]').forEach(s=>s.removeAttribute('id'));const id=chinese?'zh':'en';for(const box of document.querySelectorAll('main'))box.hidden=box.id!==id;
-document.querySelectorAll('#'+id+' [data-id]').forEach(s=>s.id=s.dataset.id);document.documentElement.lang=chinese?'zh-CN':'en';document.getElementById('lang').textContent=chinese?'English':'中文';
-if(location.hash)document.getElementById(location.hash.slice(1))?.scrollIntoView();}
-document.getElementById('lang').onclick=()=>{chinese=!chinese;display();};display();
+const requested=new URLSearchParams(location.search).get('lang') || AFELanguage.current().code;
+const edition=requested.startsWith('zh')?'zh':'en';
+for(const box of document.querySelectorAll('main'))box.hidden=box.id!==edition;
+for(const section of document.querySelectorAll('#'+edition+' [data-id]'))section.id=section.dataset.id;
+document.documentElement.lang=edition==='zh'?'zh-CN':'en';
+if(location.hash)document.getElementById(location.hash.slice(1))?.scrollIntoView();
 </script></body></html>

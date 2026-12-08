@@ -290,7 +290,7 @@ function productionPayments({tr, esc, pair, render, getAccount, getGun, onStatio
     const account=getAccount(),info=account.wallet(),credit=eligibleCredit(gun),onCredit=usingCredit(gun);
     const cards=account.savedCards().filter(c=>c.direct);
     const card=realCard(),wallet=fundingChoice==='wallet';
-    const money=n=>'R'+(n/100).toLocaleString('en-GB',{minimumFractionDigits:2,maximumFractionDigits:2});
+    const money=n=>'R'+(n/100).toLocaleString(tr('en-ZA','zh-CN'),{minimumFractionDigits:2,maximumFractionDigits:2});
     const link=(act,label)=>'<button type="button" class="text-action" data-act="'+act+'">'+label+'</button>';
     const accountLink=(act,label)=>'<button type="button" class="text-action" data-account="'+act+'">'+label+'</button>';
     let summary=wallet?(onCredit?tr('Wallet · available station credit ','钱包 · 本次可用试充额度 ')+money(credit.remainingCents):
@@ -411,7 +411,7 @@ function productionPayments({tr, esc, pair, render, getAccount, getGun, onStatio
         '<button class="rec-refresh" type="button" data-act="close-payment"'+(busy||commands.isBusy()?' disabled':'')+'>'+
         tr('Close payment view','关闭本次支付视图')+'</button>';
     } else {content=fundingPicker(gun);}
-    if (error) content += '<p role="alert" class="rec-alert">'+(commands.failureText(error) || esc(error))+'</p>';
+    if (error) content += '<p role="alert" class="rec-alert">'+(commands.failureText(error) || tr('Status unavailable','暂无状态')+' <small>('+esc(error)+')</small>')+'</p>';
     if (!stationView && !current && getAccount().active()) content+='<button class="rec-refresh" type="button" data-page="orders">'+tr('My orders','我的订单')+'</button>';
     return '<section class="app-card rec-card"><h2>'+(current?.funding==='wallet'?tr('Wallet charging','钱包充电'):tr('Pay for charging','充电支付'))+'</h2>'+content+
       (current || !stationView ? commands.card(gun,stationView) : '')+'</section>';

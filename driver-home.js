@@ -47,8 +47,8 @@ function driverStationFacts(site,fresh,tr) {
   const count=guns.length;
   const known=fresh && site && guns.every(gun=>gun.status && gun.status!=='UNKNOWN');
   const available=guns.filter(gun=>gun.status==='AVAILABLE').length;
-  const availability=known ? tr(available+' / '+count+' available',available+' / '+count+' 枪可用') :
-    site ? tr(count+' connectors · availability pending','共 '+count+' 枪 · 可用数待确认') : tr('Availability pending','可用枪数待确认');
+  const availability=known ? tr("{0} / {1} available", "{0} / {1} 枪可用").replace(/\{(\d+)\}/g, (_, i) => [available, count][i]) :
+    site ? tr("{0} connectors · availability pending", "共 {0} 枪 · 可用数待确认").replace('{0}', () => count) : tr('Availability pending','可用枪数待确认');
   const powerKnown=count>0 && guns.every(gun=>Number.isSafeInteger(gun.max_electric_power) && gun.max_electric_power>0);
   const power=powerKnown ? guns.reduce((max,gun)=>Math.max(max,gun.max_electric_power),0)/1000+' kW' : tr('Not published','待公布');
   let price=tr('Rate pending','费率待确认');
@@ -429,7 +429,7 @@ function driverHome({tr,esc,locations,site,loading,catalogError,configured,fresh
     else if(homeLocationState==='locating'){distance=tr('Locating…','定位中…');distanceAction='disabled';}
     else if(homeLocationState==='unavailable'){distance=tr('Map distance','地图查距离');distanceAction=directions;}
     const minutes=km===null?null:Math.max(1,Math.round(km/30*60));
-    const eta=minutes===null?tr('Check ETA','查看车程'):tr('Est. '+minutes+' min','粗估 '+minutes+' 分钟');
+    const eta=minutes===null?tr('Check ETA','查看车程'):tr("Est. {0} min", "粗估 {0} 分钟").replace('{0}', () => minutes);
     const estimateNote=tr('Rough estimate at 30 km/h using straight-line distance. Open navigation for the road route.',
       '按直线距离和平均 30 km/h 粗估，点击导航查看实际路线。');
     const etaAction=minutes===null?directions:directions+' title="'+estimateNote+'" aria-label="'+eta+' · '+estimateNote+'"';

@@ -69,7 +69,7 @@ function driverEarlyAlerts({owner,tr,openBill,freeze,refreshBill}){
 
 function driverAccount({root,tr,esc,navigate,render,getPage,getPayments,getChargeConnector,sessionLocation}) {
   const protectedPages=new Set(['profile','profile-edit','vehicles','vehicle-new','security','email-verify','password','delete','settings','wallet','wallet-refunds','orders','order-info','history-detail','invoice','notifications']);
-  const publicPages=new Set(['login','register','forgot','reset','information-officer']);
+  const publicPages=new Set(['login','register','forgot','reset','information-officer','guest-settings']);
   let exporting=false,openOrder=null,detailRequest=0;
   let historyId='',billForm=null,billTimer,billDeadline,detailError=false,boundBill=null;
   const billIds=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -237,7 +237,12 @@ function driverAccount({root,tr,esc,navigate,render,getPage,getPayments,getCharg
   const email=()=>field('email',tr('Email address','邮箱地址'),'email','autocomplete="email" inputmode="email" autocapitalize="none" spellcheck="false" maxlength="254" placeholder="name@example.com" required',emailHint);
   const pw=(name,label,fresh)=>field(name,label,'password','autocomplete="'+(fresh?'new-password':'current-password')+'" '+(fresh?'minlength="8" ':'')+'maxlength="256" required');
   const newPw=()=>pw('password',tr('New password','新密码'),true)+'<small>'+pwHint()+'</small>'+pw('confirm',tr('Confirm password','确认密码'),true);
-  const legal=(section,en,zh)=>'<a href="./legal.html?lang='+(tr('en','zh'))+'#'+section+'" data-legal="true">'+tr(en,zh)+'</a>';
+  const legal=(section,en,zh)=>{
+    const language=tr('en','zh');
+    const edition=language==='zh'?'zh':'en';
+    return '<a href="./legal.html?lang='+edition+'#'+section+'" data-legal="true">'+tr(en,zh)+
+      (language===edition?'':' <small lang="en">(English)</small>')+'</a>';
+  };
   function target(page) {
     if(protectedPages.has(page) && !profile){willVisit=page;return validating?'account-loading':'login';}
     return page;
@@ -297,18 +302,16 @@ function driverAccount({root,tr,esc,navigate,render,getPage,getPayments,getCharg
     const amount=money(n.costCents || 0).replace(/^R\s*/,'');
     if(Number.isFinite(n.energyKwh) && ['TEST_CREDIT_SETTLED','WALLET_SETTLED','CARD_PAID'].includes(n.kind) && !n.shortfallCents && !n.operatorReviewCents){
       const source=n.kind==='TEST_CREDIT_SETTLED'?tr('station test credit','本站试充额度'):n.kind==='CARD_PAID'?tr('bank card','银行卡'):tr('wallet','钱包');
-      return tr('Charging ended. '+n.energyKwh+' kWh delivered, R'+amount+' paid from '+source+'.',
-        '您的充电已结束，共充 '+n.energyKwh+' 度，'+source+'扣费 R'+amount+'。');
+      return tr("Charging ended. {0} kWh delivered, R{1} paid from {2}.", "您的充电已结束，共充 {0} 度，{2}扣费 R{1}。").replace(/\{(\d+)\}/g, (_, i) => [n.energyKwh, amount, source][i]);
     }
     switch(n.kind){
       case 'STARTED':return tr('The charger has started. Meter readings will appear as they arrive.','桩端已启动，电表读数将在上报后显示。');
       case 'TEST_CREDIT_SETTLED':return tr('Internal charging test completed. Test credit used: ','内部试充结束，本次使用运营额度 ')+money(n.fundedCents)+(n.operatorReviewCents?' · '+tr('AFE to reconcile','AFE 待核对差额')+' '+money(n.operatorReviewCents):'');
-      case 'CARD_PAID':return tr('[AFE Charge] Charging ended. Your card ending '+n.last4+' was charged R '+amount+'.','【AFE Charge】充电结束，已从您尾号 '+n.last4+' 的银行卡扣款 R '+amount+'。');
-      case 'CARD_UNPAID':return tr('R'+amount+' is still due. Open the order to pay.','仍有 R'+amount+' 待支付，请打开订单补缴。');
-      case 'WALLET_SETTLED':return n.shortfallCents?tr('[AFE Charge] Charging ended. Wallet payment applied. Outstanding: '+money(n.shortfallCents)+'.','【AFE Charge】充电结束，钱包已抵扣，剩余待补 '+money(n.shortfallCents)+'。'):
-        tr('[AFE Charge] Charging ended. Your wallet was charged R '+amount+'.','【AFE Charge】充电结束，已从钱包扣款 R '+amount+'。');
-      case 'CARD_DECLINED':return tr('Your bank declined the card payment of R'+amount+'. Open your charging order to choose another card.',
-        '银行未通过本次 R'+amount+' 扣款。请打开充电订单，选择另一张银行卡支付。');
+      case 'CARD_PAID':return tr("[AFE Charge] Charging ended. Your card ending {0} was charged R {1}.", "【AFE Charge】充电结束，已从您尾号 {0} 的银行卡扣款 R {1}。").replace(/\{(\d+)\}/g, (_, i) => [n.last4, amount][i]);
+      case 'CARD_UNPAID':return tr("R{0} is still due. Open the order to pay.", "仍有 R{0} 待支付，请打开订单补缴。").replace('{0}', () => amount);
+      case 'WALLET_SETTLED':return n.shortfallCents?tr("[AFE Charge] Charging ended. Wallet payment applied. Outstanding: {0}.", "【AFE Charge】充电结束，钱包已抵扣，剩余待补 {0}。").replace('{0}', () => money(n.shortfallCents)):
+        tr("[AFE Charge] Charging ended. Your wallet was charged R {0}.", "【AFE Charge】充电结束，已从钱包扣款 R {0}。").replace('{0}', () => amount);
+      case 'CARD_DECLINED':return tr("Your bank declined the card payment of R{0}. Open your charging order to choose another card.", "银行未通过本次 R{0} 扣款。请打开充电订单，选择另一张银行卡支付。").replace('{0}', () => amount);
       case 'NO_CHARGE':return tr('[AFE Charge] Charging ended. The final bill is R0.00.','【AFE Charge】充电结束，本次应付 R0.00。');
       default:return '';
     }
@@ -603,12 +606,12 @@ function driverAccount({root,tr,esc,navigate,render,getPage,getPayments,getCharg
       if(item.kind==='TEST_CREDIT' || item.kind==='TEST_CREDIT_CHARGE'){
         const issued=item.kind==='TEST_CREDIT';
         return '<article class="acct-item"><strong>'+tr(issued?'Test credit issued':'Test credit used',issued?'试充额度入账':'试充额度使用')+
-          ' · '+(issued?'+':'−')+money(Math.abs(item.creditDeltaCents))+'</strong><p>'+esc(item.note)+' · '+esc(new Date(item.createdAt).toLocaleString())+
+          ' · '+(issued?'+':'−')+money(Math.abs(item.creditDeltaCents))+'</strong><p>'+esc(item.note)+' · '+esc(orderTime(item.createdAt))+
           (item.operatorReviewCents?' · '+tr('AFE to reconcile','AFE 待核对差额')+' '+money(item.operatorReviewCents):'')+'</p></article>';
       }
       const ledgerLabels={TOPUP:['Top-up','钱包充值'],CHARGE:['Charging','充电消费'],REFUND:['Refund','原路退款'],REFUND_RELEASE:['Refund returned to wallet','退款金额退回钱包']};
       return '<article class="acct-item"><strong>'+tr(...(ledgerLabels[item.kind] || ['Wallet activity','钱包流水']))+
-      ' · '+(item.deltaCents>=0?'+':'−')+money(Math.abs(item.deltaCents))+'</strong><p>'+esc(new Date(item.createdAt).toLocaleString())+
+      ' · '+(item.deltaCents>=0?'+':'−')+money(Math.abs(item.deltaCents))+'</strong><p>'+esc(orderTime(item.createdAt))+
       (item.kind==='REFUND'?' · '+refunds.label(item.status):'')+
       (item.shortfallCents?' · '+tr('Shortfall','本单差额')+' '+money(item.shortfallCents):'')+
       (item.repaidCents?' · '+tr('Applied to outstanding cost','已抵扣欠费')+' '+money(item.repaidCents):'')+'</p></article>';
@@ -687,7 +690,7 @@ function driverAccount({root,tr,esc,navigate,render,getPage,getPayments,getCharg
     const resend=panel.querySelector('[data-account="resend-code"]');
     if(resend){
       resend.disabled=remaining>0;
-      resend.textContent=remaining?tr('Resend in '+remaining+'s',remaining+' 秒后可重发'):tr('Resend code','重新发送验证码');
+      resend.textContent=remaining?tr("Resend in {0}s", "{0} 秒后可重发").replace('{0}', () => remaining):tr('Resend code','重新发送验证码');
       if(!working)panel.querySelector('button[type="submit"]').disabled=lock>0;
     }
     resendTimer=setTimeout(()=>updateMailTimer(purpose,pending),remaining?1000:Math.max(1,pending.expiresAt-now));
@@ -703,8 +706,8 @@ function driverAccount({root,tr,esc,navigate,render,getPage,getPayments,getCharg
       updateMailTimer(purpose,pending);
     }
     return error.code==='EMAIL_CODE_LOCKED'
-      ?tr('Too many incorrect codes. Try again in '+Math.ceil(wait/60)+' min.','连续输错验证码，请在 '+Math.ceil(wait/60)+' 分钟后再试。')
-      :tr('Please wait '+wait+'s before requesting another code.','请在 '+wait+' 秒后重新获取验证码。');
+      ?tr("Too many incorrect codes. Try again in {0} min.", "连续输错验证码，请在 {0} 分钟后再试。").replace('{0}', () => Math.ceil(wait/60))
+      :tr("Please wait {0}s before requesting another code.", "请在 {0} 秒后重新获取验证码。").replace('{0}', () => wait);
   }
   root.addEventListener('paste',event=>{
     const input=event.target;
@@ -755,7 +758,8 @@ function driverAccount({root,tr,esc,navigate,render,getPage,getPayments,getCharg
   function authScreen(page){
     if(page==='login')return title(tr('Sign in','登录'))+card(form('login',email()+pw('password',tr('Password','密码'),false)+
       '<label class="acct-check"><input type="checkbox" name="remember"> '+tr('Remember me on this device','在此设备记住我')+'</label>',tr('Sign in','登录'))+
-      feedback()+button('forgot','Forgot password?','忘记密码？')+button('register','Create an account','注册新账户'));
+      feedback()+button('forgot','Forgot password?','忘记密码？')+button('register','Create an account','注册新账户')+
+      button('guest-settings','Settings','设置'));
     if(page==='register')return verificationScreen('register');
     if(page==='forgot')return verificationScreen('reset');
     return back('forgot',tr('Request a new link','重新申请链接'))+title(tr('Set a new password','重置密码'))+
@@ -767,6 +771,7 @@ function driverAccount({root,tr,esc,navigate,render,getPage,getPayments,getCharg
       return card('<p role="status">'+message+'</p>'+(waitingForAccount?action('logout',tr('Sign out on this device','退出本机登录')):''));
     }
     if(page==='information-officer')return officerPage();
+    if(page==='guest-settings')return back('login',tr('Sign in','登录'))+title(tr('Settings','设置'))+card(AFELanguage.control());
     if(publicPages.has(page))return authScreen(page);
     if(!profile && (page==='history-detail' || page==='order-info'))return validating?screen('account-loading'):authScreen('login');
     if(!profile)return '';
@@ -801,7 +806,7 @@ function driverAccount({root,tr,esc,navigate,render,getPage,getPayments,getCharg
     if(page==='security')return toProfile+title(tr('Account security','账户安全'))+card((user.emailVerifiedAt?
       '<p>'+tr('Email verified','邮箱已验证')+'</p>':button('email-verify','Verify my email','验证我的邮箱'))+button('password','Change password','修改密码')+
       '<div class="acct-danger">'+button('delete','Delete account','注销账户')+'</div>');
-    if(page==='settings')return toProfile+title(tr('Settings and legal','设置与法律信息'))+card(
+    if(page==='settings')return toProfile+title(tr('Settings and legal','设置与法律信息'))+card(AFELanguage.control())+card(
       '<button type="button" class="acct-row" data-account="export-data"'+(exporting?' disabled aria-busy="true"':'')+'>'+
       (exporting?tr('Preparing your data…','正在准备数据…'):tr('Export my data (JSON)','导出我的数据（JSON）'))+'</button>'+
       button('information-officer','Contact / complaints · Information Officer','联系我们／投诉（Information Officer）')+feedback()+'<div class="acct-legal">'+
@@ -815,7 +820,7 @@ function driverAccount({root,tr,esc,navigate,render,getPage,getPayments,getCharg
       form('delete',pw('password',tr('Confirm your password','输入当前密码'),false),tr('Delete my account','注销我的账户'))+feedback());
     if(page==='notifications'){
       const list=notificationOwner===user.uid?notifications:[];
-      return toProfile+title(tr('Notifications','通知中心'))+card((list.map(n=>'<article class="acct-item"><p>'+esc(notificationText(n))+'</p><small>'+esc(new Date(n.createdAt).toLocaleString())+'</small></article>').join('') || '<p>'+tr('No charging notifications yet.','暂无充电通知。')+'</p>')+
+      return toProfile+title(tr('Notifications','通知中心'))+card((list.map(n=>'<article class="acct-item"><p>'+esc(notificationText(n))+'</p><small>'+esc(orderTime(n.createdAt))+'</small></article>').join('') || '<p>'+tr('No charging notifications yet.','暂无充电通知。')+'</p>')+
         (notificationError?'<p>'+tr('Notifications could not be loaded.','暂时无法读取通知。')+'</p>':'')+action('reload-notifications',tr('Refresh','刷新')));
     }
     if(page==='wallet-refunds')return back('wallet',tr('Wallet','钱包'))+title(tr('Refund to original card','原路退款'))+feedback()+refunds.screen();

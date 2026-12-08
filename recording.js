@@ -4,7 +4,6 @@
   const root = document.getElementById('live-charge');
   const homeView = document.getElementById('driver-home-view');
   const pageView = document.getElementById('driver-page-view');
-  const langButton = document.getElementById('afe-language');
   const navRoot = document.getElementById('driver-navigation');
   const idFields = ['country_code','party_id','location_id','evse_uid','connector_id'];
   const rivoniaSite = {country_code:'ZA', party_id:'AFE', id:'ZA41020001000001'};
@@ -12,8 +11,6 @@
     ['A','ZA41020001000001000100','ZA4102000100000100010001'],
     ['B','ZA41020001000001000101','ZA4102000100000100010101']
   ];
-  let chinese = navigator.language.toLowerCase().startsWith('zh');
-  try { const saved = localStorage.getItem('afe.live.language'); if (saved) chinese = saved === 'zh'; } catch {}
   let locations = [], sourceTime = '', stationKey = '', connectorKey = '';
   let loading = false, catalogError = '', manuallySelected = false;
   let pendingScan = null, autoPick = false, launchAtStation = true;
@@ -22,7 +19,8 @@
   const admissionDialog=document.getElementById('charge-admission');
   let scanIssue = null, checkedGun = '', scannedSiteKey = '';
   let plugTimer, catalogRequest;
-  const tr = (en, zh) => chinese ? zh : en;
+  const tr = AFELanguage.translate;
+  document.documentElement.lang = AFELanguage.current().locale;
 
   // Old payment returns and stored attempts belong to their original environment.
   // Preserve the local record for reconciliation, without opening it or sending its credentials.
@@ -51,8 +49,7 @@
     const hasBill=Number.isSafeInteger(cents) && cents>0;
     dialogOwner=account.owner();
     admissionDialog.querySelector('h2').textContent=hasBill?tr('Payment restricted','支付受限'):tr('Could not check your bills','暂时无法核对账单');
-    const message=hasBill?tr('You have R'+(cents/100).toFixed(2)+' in unpaid bills. Please settle them before charging.',
-      '您有 R'+(cents/100).toFixed(2)+' 的历史账单尚未支付。请结清欠款后继续充电。'):
+    const message=hasBill?tr("You have R{0} in unpaid bills. Please settle them before charging.", "您有 R{0} 的历史账单尚未支付。请结清欠款后继续充电。").replace('{0}', () => (cents/100).toFixed(2)):
       tr('Check your connection and try again.','请检查网络后重试。');
     admissionDialog.querySelector('p').textContent=message;
     admissionDialog.querySelector('[data-dismiss]').textContent=tr('Close','关闭');
@@ -302,10 +299,10 @@
   function gunName(t) {
     if(!t)return '';
     const slot=t.location_id===rivoniaSite.id && rivoniaGuns.find(([,uid,id])=>uid===t.evse_uid && id===t.connector_id);
-    if(slot)return tr('Connector '+slot[0],slot[0]+' 枪');
+    if(slot)return tr("Connector {0}", "{0} 枪").replace('{0}', () => slot[0]);
     const site=locations.find(s=>s.id===t.location_id && s.country_code===t.country_code && s.party_id===t.party_id);
     const index=connectors(site).findIndex(g=>keyForGun(g)===keyForGun(t));
-    return index<0 ? '' : tr('Connector '+(index+1),'枪口 '+(index+1));
+    return index<0 ? '' : tr("Connector {0}", "枪口 {0}").replace('{0}', () => index+1);
   }
   function sessionLocation(t) {
     if(!t)return '';
@@ -317,14 +314,14 @@
     const knownSite = site.id === rivoniaSite.id && (keyFor(site) === keyFor(rivoniaSite) ||
       (site.country_code === 'CN' && site.party_id === 'HHD'));
     const slots = knownSite ? rivoniaGuns.map(([letter, uid, id],index) => ({
-      label: tr('Connector ' + letter, letter + ' 枪'),
+      label: tr("Connector {0}", "{0} 枪").replace('{0}', () => letter),
       physicalLabel:'#01-'+(index+1),
       gun: guns.find(g => g.evse_uid === uid && g.connector_id === id)
     })) : [];
     for (const gun of guns) {
       if (!slots.some(slot => slot.gun === gun)) {
         const number = slots.length + 1;
-        slots.push({label:tr('Connector ' + number, '枪口 ' + number),gun});
+        slots.push({label:tr("Connector {0}", "枪口 {0}").replace('{0}', () => number),gun});
       }
     }
     if (!slots.length) return '<p>' + tr('No connectors published for this station.','该场站尚未发布枪口。') + '</p>';
@@ -387,13 +384,12 @@
     const {kind,label}=scanIssue;
     const choices=!catalogError && sourceTime ? locations.filter(site=>site.evses.some(e=>e.connectors.length)).map(site=>
       '<button type="button" class="rec-refresh" data-scan-site="'+esc(keyFor(site))+'">'+
-      esc(tr('Choose connector at '+(site.name || site.id),'手选 '+(site.name || site.id)+' 的枪口'))+'</button>').join('') : '';
+      esc(tr("Choose connector at {0}", "手选 {0} 的枪口").replace('{0}', () => site.name || site.id))+'</button>').join('') : '';
     const message=catalogError || !sourceTime ?
       tr('Code received. The station list is unavailable. Refresh to try again.','已读到编号，场站目录暂不可用。请刷新后重试。') :
       !choices ? tr('The station list has no published connectors. Refresh to try again.','当前目录没有可选枪口，请刷新后重试。') :
       kind==='ambiguous' ? tr('This code has multiple matches. Choose the connector shown on the charger.','此编号有多个匹配，请按充电桩上的枪号手选。') :
-      tr('Code read'+label+'. Connector unconfirmed. Scan the QR beside the connector label, or choose your station and connector below.',
-        '已读到编号'+label+'，枪口待核实。请扫标有枪号的二维码，或按桩身标识手动选枪。');
+      tr("Code read{0}. Connector unconfirmed. Scan the QR beside the connector label, or choose your station and connector below.", "已读到编号{0}，枪口待核实。请扫标有枪号的二维码，或按桩身标识手动选枪。").replace('{0}', () => label);
     return {scanFeedback:esc(message),scanChoices:'<div class="scan-recovery">'+(choices ||
       '<button type="button" class="rec-refresh" data-act="refresh-scan"'+(loading?' disabled':'')+'>'+
       tr(loading?'Updating…':'Refresh station list',loading?'正在刷新…':'刷新场站目录')+'</button>')+'</div>'};
@@ -429,9 +425,6 @@
     }
     banner.hidden=AFEMobile.online();
     if(!banner.hidden)banner.textContent=tr('Network disconnected · Updates will resume when you reconnect.','网络中断 · 恢复连接后将自动更新');
-    document.documentElement.lang = chinese ? 'zh-CN' : 'en';
-    langButton.textContent = chinese ? 'English' : '中文';
-    langButton.setAttribute('aria-label',chinese ? 'Switch to English' : '切换为中文');
     root.setAttribute('aria-busy',String(page === 'home' && loading));
     const owner=account.owner();
     if(homeOwner && owner!==homeOwner){
@@ -486,7 +479,7 @@
     dock.hidden=!footer;
     const overlay=document.getElementById('charge-progress');
     overlay.hidden=!(page==='station' && payments.isStarting());
-    if(!overlay.hidden)overlay.querySelector('strong').textContent=tr('Submitting start for '+gunName(gun)+'…','正在提交 '+gunName(gun)+' 启动请求…');
+    if(!overlay.hidden)overlay.querySelector('strong').textContent=tr("Submitting start for {0}…", "正在提交 {0} 启动请求…").replace('{0}', () => gunName(gun));
     root.closest('.app-root').inert=!overlay.hidden;
     payments.syncWaitView();
   }
@@ -550,13 +543,18 @@
     render();
     if(!fromCamera)root.querySelector('#driver-code').value=id.slice(0,1024);
   }
-  function language() {
-    chinese = !chinese;
-    try { localStorage.setItem('afe.live.language',chinese ? 'zh' : 'en'); } catch {}
+  function refreshLanguage() {
+    document.documentElement.lang = AFELanguage.current().locale;
     render();
   }
   document.querySelector('#session-error-banner button').addEventListener('click',()=>payments.dismissIncident());
   root.addEventListener('change', event => {
+    if (event.target.matches('[data-driver-language]')) {
+      AFELanguage.choose(event.target.value);
+      refreshLanguage();
+      pageView.querySelector('[data-driver-language]')?.focus({preventScroll:true});
+      return;
+    }
     if(event.target.matches('[data-stop-target]')){payments.chooseStopTarget(event.target.value,selectedGun());return;}
     if(event.target.matches('[data-station-credit]')){payments.selectCredit(event.target.checked,selectedGun());return;}
     if(event.target.matches('[data-station-vehicle]')){payments.chooseVehicle(event.target.value);return;}
@@ -611,7 +609,6 @@
         return;
       case 'report-site': return navigate('report');
       case 'scan': return navigate('scan');
-      case 'language': return language();
       case 'scan-camera':
         pendingScan = null;
         if(scanIssue){scanIssue=null;render();}
@@ -661,7 +658,15 @@
     }
     navigate(next,false);
   });
-  langButton.addEventListener('click',language);
+  window.addEventListener('languagechange', () => {
+    if (AFELanguage.preference() === 'system') refreshLanguage();
+  });
+  window.addEventListener('storage', event => {
+    if (event.key === AFELanguage.storageKey || event.key === null) {
+      AFELanguage.sync();
+      refreshLanguage();
+    }
+  });
   history.replaceState({afeView:page},'');
   render();
   const sitesReady=refreshSites();
